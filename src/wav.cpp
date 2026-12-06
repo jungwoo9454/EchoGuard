@@ -51,26 +51,36 @@ bool ReadWav(const std::wstring& path, std::vector<float>& out, int& ch, int& ra
     FILE* f = _wfopen(path.c_str(), L"rb");
     if (!f) { err = "파일을 열 수 없음: " + Utf8(path); return false; }
     std::vector<uint8_t> d;
-    fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
-    d.resize(sz); fread(d.data(), 1, sz, f); fclose(f);
-    if (sz < 12 || memcmp(d.data(), "RIFF", 4) || memcmp(d.data() + 8, "WAVE", 4)) { err = "WAV 형식이 아님"; return false; }
+    long sz = -1;
+    if (!fseek(f, 0, SEEK_END)) sz = ftell(f);
+    if (sz < 12 || fseek(f, 0, SEEK_SET)) { fclose(f); err = "WAV 형식이 아님"; return false; }
+    d.resize(size_t(sz));
+    d.resize(fread(d.data(), 1, d.size(), f));
+    fclose(f);
+    if (d.size() < 12 || memcmp(d.data(), "RIFF", 4) || memcmp(d.data() + 8, "WAVE", 4)) { err = "WAV 형식이 아님"; return false; }
     int fmtTag = 0, bits = 0; ch = 0; rate = 0;
     size_t p = 12;
     const uint8_t* data = nullptr; size_t dataLen = 0;
     while (p + 8 <= d.size()) {
         uint32_t len; memcpy(&len, &d[p + 4], 4);
+        const size_t avail = d.size() - p - 8;  // 이 청크 헤더 뒤에 실제로 남은 바이트
         if (!memcmp(&d[p], "fmt ", 4)) {
+            if (len < 16 || avail < 16) { err = "WAV fmt 청크가 손상됨"; return false; }
             uint16_t t, c, b; uint32_t r;
             memcpy(&t, &d[p + 8], 2); memcpy(&c, &d[p + 10], 2); memcpy(&r, &d[p + 12], 4); memcpy(&b, &d[p + 22], 2);
-            fmtTag = t; ch = c; rate = r; bits = b;
-            if (t == 0xFFFE && len >= 40) { uint16_t sub; memcpy(&sub, &d[p + 32], 2); fmtTag = sub; }
+            fmtTag = t; ch = c; rate = int(r); bits = b;
+            if (t == 0xFFFE && len >= 40 && avail >= 26) { uint16_t sub; memcpy(&sub, &d[p + 32], 2); fmtTag = sub; }
         } else if (!memcmp(&d[p], "data", 4)) {
-            data = &d[p + 8]; dataLen = std::min<size_t>(len, d.size() - p - 8);
+            data = &d[p + 8]; dataLen = std::min<size_t>(len, avail);
         }
-        p += 8 + len + (len & 1);
+        if (len > avail) break;  // 마지막(잘린) 청크
+        p += 8 + size_t(len) + (len & 1);
     }
-    if (!data || !ch) { err = "WAV 데이터 없음"; return false; }
-    size_t n = dataLen / (bits / 8);
+    if (!data || ch < 1 || ch > 32 || rate <= 0) { err = "WAV 데이터 없음"; return false; }
+    if (!((fmtTag == 3 && bits == 32) || (fmtTag == 1 && (bits == 16 || bits == 24 || bits == 32)))) {
+        err = "지원하지 않는 WAV 형식 (16/24/32bit PCM, 32bit float 만 가능)"; return false;
+    }
+    size_t n = dataLen / size_t(bits / 8);
     out.resize(n);
     for (size_t i = 0; i < n; ++i) {
         if (fmtTag == 3 && bits == 32) { float v; memcpy(&v, data + i * 4, 4); out[i] = v; }
