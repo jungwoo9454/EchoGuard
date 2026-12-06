@@ -44,7 +44,7 @@ $libArgs = ($libs | ForEach-Object { "`"$_`"" }) -join ' '
 $inc = "/I`"$inst\include\webrtc-audio-processing-2`" /I`"$inst\include`" /I`"$wap\webrtc`" /I`"$wap`""
 $defs = '/DWEBRTC_WIN /D_WIN32 /DNOMINMAX /D_USE_MATH_DEFINES /D__STDC_FORMAT_MACROS=1 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /DWEBRTC_APM_DEBUG_DUMP=0'
 $src = 'src\main.cpp src\audio.cpp src\aec.cpp src\kalman.cpp src\wav.cpp'
-$cl = "cl /nologo /std:c++20 /EHsc /O2 /MT /utf-8 /W3 /wd4244 /wd4267 /wd4251 $defs $inc $src /Fe:`"$out\EchoGuard.exe`" /Fo:`"$out\\`" /link $libArgs ole32.lib avrt.lib winmm.lib user32.lib"
+$cl = "cl /nologo /std:c++20 /EHsc /O2 /MT /utf-8 /W3 /wd4244 /wd4267 /wd4251 $defs $inc $src /Fe:`"$out\EchoGuard.exe`" /Fo:`"$out\\`" /link $libArgs ole32.lib avrt.lib winmm.lib user32.lib shell32.lib advapi32.lib"
 cmd.exe /c "call `"$vcvars`" >nul && $cl"
 if ($LASTEXITCODE -ne 0) { throw "컴파일 실패 (exit $LASTEXITCODE)" }
 

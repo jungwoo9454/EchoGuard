@@ -5,6 +5,7 @@
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <avrt.h>
+#include <shellapi.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <cwctype>
@@ -287,6 +288,67 @@ std::vector<DeviceInfo> ListDevices(int flow) {
         r.push_back(di);
     }
     return r;
+}
+
+namespace {
+// audioenginebaseapo.h 의 FX 속성 키 (헤더 의존을 줄이려고 직접 정의)
+constexpr GUID kSysFxGuid = {0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}};
+
+// 장치 FxProperties 레지스트리 값에 null 이 아닌 CLSID 가 하나라도 있으면 true (REG_SZ 또는 REG_MULTI_SZ)
+// (IMMDevice 의 속성 저장소에는 FxProperties 가 노출되지 않아 레지스트리에서 직접 읽음, 읽기 전용)
+bool HasClsid(HKEY fx, DWORD pid) {
+    wchar_t name[64];
+    swprintf_s(name, L"{d04e05a6-594b-4fb6-a80d-01af5eed7d1d},%lu", pid);
+    DWORD type = 0, bytes = 0;
+    if (RegQueryValueExW(fx, name, nullptr, &type, nullptr, &bytes) != ERROR_SUCCESS || !bytes) return false;
+    if (type != REG_SZ && type != REG_MULTI_SZ) return false;
+    std::vector<wchar_t> buf(bytes / sizeof(wchar_t) + 2, 0);
+    if (RegQueryValueExW(fx, name, nullptr, &type, (BYTE*)buf.data(), &bytes) != ERROR_SUCCESS) return false;
+    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1)
+        if (wcscmp(p, L"{00000000-0000-0000-0000-000000000000}") != 0 && *p == L'{') return true;
+    return false;
+}
+}  // namespace
+
+std::string EndpointFx::Describe() const {
+    if (!found) return "알 수 없음";
+    if (!(sfx || mfx || efx)) return "없음";
+    std::string kinds;
+    auto add = [&](bool b, const char* n) { if (b) { if (!kinds.empty()) kinds += "·"; kinds += n; } };
+    add(sfx, "스트림"); add(mfx, "모드"); add(efx, "엔드포인트");
+    return (sysFxDisabled ? "꺼짐 (" : "켜짐 (") + kinds + " 효과)";
+}
+
+EndpointFx QueryEndpointFx(const std::wstring& refSub) {
+    ComInit com;
+    EndpointFx r;
+    std::string err;
+    auto dev = FindDevice(eRender, refSub, r.deviceName, err);
+    if (!dev) return r;
+    ComPtr<IPropertyStore> ps;
+    if (FAILED(dev->OpenPropertyStore(STGM_READ, &ps))) return r;
+    r.found = true;
+    PROPERTYKEY dk{kSysFxGuid, 5};
+    PROPVARIANT v; PropVariantInit(&v);
+    if (SUCCEEDED(ps->GetValue(dk, &v)) && v.vt == VT_UI4) r.sysFxDisabled = v.ulVal != 0;
+    PropVariantClear(&v);
+    // 장치 ID "{0.0.0.00000000}.{guid}" → ...\MMDevices\Audio\Render\{guid}\FxProperties
+    std::wstring id = IdOf(dev.Get());
+    size_t dot = id.find_last_of(L'.');
+    if (dot == std::wstring::npos) return r;
+    std::wstring key = LR"(SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\)" + id.substr(dot + 1) + LR"(\FxProperties)";
+    HKEY fx;
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &fx) != ERROR_SUCCESS) return r;
+    // 1/2/7: 구형 SFX/MFX/EFX, 5/6: 스트림/모드, 13/14/15: 복합(Composite) SFX/MFX/EFX, 19/20: 오프로드
+    r.sfx = HasClsid(fx, 1) || HasClsid(fx, 5) || HasClsid(fx, 13) || HasClsid(fx, 19);
+    r.mfx = HasClsid(fx, 2) || HasClsid(fx, 6) || HasClsid(fx, 14) || HasClsid(fx, 20);
+    r.efx = HasClsid(fx, 7) || HasClsid(fx, 15);
+    RegCloseKey(fx);
+    return r;
+}
+
+void OpenSoundSettings() {
+    ShellExecuteW(nullptr, L"open", L"ms-settings:sound", nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 std::wstring DefaultRenderId() {

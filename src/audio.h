@@ -7,6 +7,21 @@ struct DeviceInfo {
 };
 // flow: 0 = 출력(render), 1 = 입력(capture)
 std::vector<DeviceInfo> ListDevices(int flow);
+// 스피커(참조) 장치의 Windows 오디오 향상(APO) 상태
+//  루프백 참조는 대개 엔드포인트 효과(EFX) 이전에서 떠지므로, 효과가 켜져 있으면
+//  실제로 스피커에서 나는 소리와 참조가 달라져 선형 에코 제거가 잘 안 된다.
+struct EndpointFx {
+    bool found = false;          // 장치를 찾았는지
+    bool sysFxDisabled = false;  // 사용자가 '오디오 향상'을 끔 (PKEY_AudioEndpoint_Disable_SysFx)
+    bool sfx = false, mfx = false, efx = false;  // 등록된 효과 종류 (스트림/모드/엔드포인트)
+    std::wstring deviceName;
+    bool Active() const { return found && !sysFxDisabled && (sfx || mfx || efx); }
+    std::string Describe() const;  // 예: "켜짐 (스트림·모드·엔드포인트 효과)"
+};
+EndpointFx QueryEndpointFx(const std::wstring& refSub);
+// Windows 소리 설정 열기 (오디오 향상 끄는 곳)
+void OpenSoundSettings();
+
 // 기본 출력 장치 ID (변경 감지용)
 std::wstring DefaultRenderId();
 

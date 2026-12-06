@@ -86,13 +86,16 @@ static void PauseIfDoubleClicked() {
 }
 
 // ======================================================================= list
-static int CmdList() {
+static int CmdList(const Settings& s) {
     const char* t[2] = {"출력 장치 (스피커 → ref=, 가상 케이블 → out=)", "입력 장치 (마이크 → mic=)"};
     for (int f = 0; f < 2; ++f) {
         printf("\n[%s]\n", t[f]);
         for (auto& d : ListDevices(f)) printf("  %s %s\n", d.isDefault ? "*" : " ", Utf8(d.name).c_str());
     }
     printf("\n  * = Windows 기본 장치. EchoGuard.ini 에는 이름 일부만 적어도 됩니다.\n");
+    EndpointFx fx = QueryEndpointFx(s.ref);
+    if (fx.found) printf("\n스피커(참조) \"%s\" 의 오디오 향상: %s%s\n", Utf8(fx.deviceName).c_str(), fx.Describe().c_str(),
+                         fx.Active() ? "\n  → 에코가 덜 지워지거나 목소리가 뭉개지면 설정 → 소리 → 스피커 → '오디오 향상'을 꺼 보세요." : "");
     return 0;
 }
 
@@ -238,6 +241,7 @@ static int CmdTest(Settings s, const std::wstring& playFile, bool noPlay) {
         {"C", "계속 말하세요 — 스피커 소리와 동시에 (동시 대화 상황)", 12, true},
     };
     std::vector<Seg> segs;
+    float linA = NAN;
     for (auto& ph : phases) {
         if (g_quit) break;
         player.play = ph.play;
@@ -252,6 +256,7 @@ static int CmdTest(Settings s, const std::wstring& playFile, bool noPlay) {
             }
         }
         segs.push_back({ph.key, a, (size_t)meter.frames.load()});
+        if (!strcmp(ph.key, "A")) linA = meter.linErle.load();  // 말하지 않는 구간 끝의 선형 제거량
     }
     player.play = false;
     Sleep(200);
@@ -322,6 +327,10 @@ static int CmdTest(Settings s, const std::wstring& playFile, bool noPlay) {
     sprintf_s(b, "AEC3 내부 통계                   : ERLE %s, 추정 지연 %s\n",
               std::isnan(erle) ? "-" : (std::to_string(int(erle)) + "dB").c_str(), dly < 0 ? "-" : (std::to_string(dly) + "ms").c_str()); o << b;
 
+    EndpointFx fx = QueryEndpointFx(s.ref);
+    if (!std::isnan(linA)) { sprintf_s(b, "선형 에코 제거량(칼만, [A] 끝)    : %5.1f dB  (높을수록 에코가 '그대로' 지워짐 → 억제기가 덜 깎음)\n", linA); o << b; }
+    sprintf_s(b, "스피커 오디오 향상(APO)          : %s\n", fx.Describe().c_str()); o << b;
+
     o << "\n판정:\n";
     bool problems = false;
     if (fa.size() < 100) { o << "  ! [A] 에서 스피커 소리가 거의 없었습니다 (--no-play 라면 A/C 단계에 소리를 틀어 주세요)\n"; problems = true; }
@@ -336,6 +345,16 @@ static int CmdTest(Settings s, const std::wstring& playFile, bool noPlay) {
     if (fb.size() < 50) o << "  ! [B] 에서 (스피커가 조용한 상태의) 목소리가 거의 감지되지 않았습니다 — 말을 했는지, B 단계 동안 스피커 소리를 멈췄는지 확인\n";
     else if (bProc - bRaw > -3) o << "  ✓ 목소리 보존 양호 (-3dB 이내)\n";
     else o << "  △ 목소리가 다소 줄어듦 — out_gain_db 로 보정하거나 noise_suppression 을 낮춰 보세요\n";
+    if (!std::isnan(linA) && linA < 8 && aRaw - floorDb >= 6) {
+        if (fx.Active())
+            o << "  ! 선형 에코 제거가 낮습니다. 스피커의 '오디오 향상'(Realtek 등 효과)이 켜져 있어 실제 스피커 소리가\n"
+                 "    참조 신호와 달라지는 것이 유력한 원인입니다. 설정 → 시스템 → 소리 → 스피커 → '오디오 향상' 끔 후 다시 테스트해 보세요.\n"
+                 "    (끄면 억제기가 덜 깎아서 동시 대화 때 목소리가 덜 뭉개집니다)\n";
+        else
+            o << "  ! 선형 에코 제거가 낮습니다. 스피커 볼륨이 너무 커서 찌그러지거나, 블루투스/무선 스피커처럼 지연이 흔들리는 경우일 수 있습니다.\n";
+    } else if (fx.Active()) {
+        o << "  · 스피커 '오디오 향상'이 켜져 있습니다. 에코가 남거나 목소리가 뭉개지면 꺼 보세요.\n";
+    }
     o << "\n들어보기: 0_before_then_after.wav (처리 전 전체 → 1초 무음 → 처리 후 전체)\n";
     (void)problems;
 
@@ -500,7 +519,7 @@ int wmain(int argc, wchar_t** argv) {
         else pos.push_back(a);
     }
     int rc;
-    if (cmd == L"list") rc = CmdList();
+    if (cmd == L"list") rc = CmdList(s);
     else if (cmd == L"run") rc = CmdRun(s);
     else if (cmd == L"test") rc = CmdTest(s, play, noPlay);
     else if (cmd == L"selftest") rc = CmdSelftest(s);
