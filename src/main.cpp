@@ -443,9 +443,9 @@ static SelftestResult RunScenario(const Settings& s, float echoGain, const std::
     r.ceiling = ser(12.5, 16, oe, ve);
     r.dtSer = ser(17, 24, oe, ve);
     r.dtVoice = 10 * std::log10(oe / (ve + 1e-20));
-    std::wstring dir = ExeDir() + L"\..\test_results";
+    std::wstring dir = ExeDir() + L"\\..\\test_results";
     CreateDirectoryW(dir.c_str(), nullptr);
-    dir += L"\selftest"; CreateDirectoryW(dir.c_str(), nullptr);
+    dir += L"\\selftest"; CreateDirectoryW(dir.c_str(), nullptr);
     WriteWav16(dir + L"\\" + tag + L"_mic_simulated.wav", mic, 1, kRate);
     WriteWav16(dir + L"\\" + tag + L"_processed.wav", out, 1, kRate);
     return r;
