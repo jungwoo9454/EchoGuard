@@ -8,6 +8,7 @@
 #include <shellapi.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 #include <cstring>
 
@@ -146,6 +147,9 @@ inline int64_t QpcToIdx(int64_t q) { return q * 6 / 1250; }  // 100ns 단위 →
 
 constexpr int64_t kTol = 96;  // 2ms 이내 타임스탬프 흔들림은 연속으로 간주
 
+// 장치에서 온 샘플 정리: NaN/Inf 는 0 (AEC3 내부 상태가 NaN 으로 오염되면 다시 시작할 때까지 복구되지 않음)
+inline float Clean(float v) { return std::isfinite(v) ? v : 0.f; }
+
 // 스피커 루프백을 QPC 시간축(48k 샘플 번호)에 기록. 소리가 없던 구간은 0.
 class RefTimeline {
 public:
@@ -162,8 +166,8 @@ public:
         for (int i = 0; i < frames; ++i) {
             float l = 0, r = 0;
             if (!silent) {
-                l = d[i * ch];
-                r = ch > 1 ? d[i * ch + 1] : l;
+                l = Clean(d[i * ch]);
+                r = ch > 1 ? Clean(d[i * ch + 1]) : l;
             }
             L_[Mod(start + i)] = l; R_[Mod(start + i)] = r;
         }
@@ -192,10 +196,12 @@ public:
         started_ = true;
         for (int i = 0; i < frames; ++i) {
             float s = 0;
-            if (!silent) { for (int c = 0; c < ch; ++c) s += d[i * ch + c]; s /= ch; }
+            if (!silent) { for (int c = 0; c < ch; ++c) s += Clean(d[i * ch + c]); s /= ch; }
             v_.push_back(s * gain);
         }
         next_ += frames;
+        // 처리가 못 따라가면(타임스탬프 이상 등) 1초 넘게 쌓인 오래된 데이터는 버림 — 메모리 무한 증가 방지
+        if (Size() > size_t(kRate)) Pop(Size() - kRate / 2);
     }
     size_t Size() const { return v_.size() - h_; }
     int64_t StartIdx() const { return next_ - (int64_t)Size(); }
@@ -212,7 +218,14 @@ private:
 class OutStage {
 public:
     explicit OutStage(int targetMs) : target_(targetMs * kRate / 1000.0), level_(target_) {}
-    void Push(const float* d, int n) { v_.insert(v_.end(), d, d + n); }
+    void Push(const float* d, int n) {
+        v_.insert(v_.end(), d, d + n);
+        // 출력 장치가 멈춰 소비가 없으면 무한히 쌓이므로 1초 넘으면 목표량만 남김
+        if (v_.size() - h_ > size_t(kRate)) {
+            v_.erase(v_.begin(), v_.end() - size_t(target_));
+            h_ = 0; pos_ = 0; level_ = target_;
+        }
+    }
     double Level() const { return double(v_.size() - h_) - pos_; }
     // 최대 M 개 출력 생성, 실제로 만든 개수를 반환.
     // 데이터가 모자라면 거기서 멈춤 — 무음을 끼워 넣지 않음 (장치 버퍼에 남은 소리가 그동안 재생됨)
@@ -450,7 +463,8 @@ int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recordin
         // 10ms 단위 처리: 해당 시간대의 스피커 데이터가 도착할 시간(refWait)을 준 뒤 처리
         while (micFifo.Size() >= (size_t)kFrame) {
             int64_t T = micFifo.StartIdx();
-            if (now < T + kFrame + waitSamples) break;
+            // 스피커 데이터가 도착할 시간을 기다림. 단, 마이크 타임스탬프가 1초 넘게 미래면(장치 이상) 기다리지 않음
+            if (now < T + kFrame + waitSamples && T < now + kRate) break;
             ref.Read(T + advance, kFrame, L.data(), R.data());
             std::memcpy(M.data(), micFifo.Data(), kFrame * sizeof(float));
             micFifo.Pop(kFrame);
@@ -465,7 +479,8 @@ int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recordin
 
             aec.ProcessRender(L.data(), R.data());
             aec.ProcessCapture(M.data());
-            if (outGain != 1.f) for (auto& v : M) v *= outGain;
+            // 출력 게인 + 안전장치: NaN/Inf 는 무음, 범위는 ±1 (가상 마이크로 큰 잡음이 나가지 않게)
+            for (auto& v : M) v = std::isfinite(v) ? std::clamp(v * outGain, -1.f, 1.f) : 0.f;
 
             if (rec && rec->enabled) rec->proc.insert(rec->proc.end(), M.begin(), M.end());
             if (needOutput) outStage.Push(M.data(), kFrame);
@@ -521,6 +536,7 @@ unsigned long __stdcall PlayerThread(void* p) { ((Player*)p)->Loop(); return 0; 
 bool Player::Start(const std::wstring& device, const std::vector<float>& stereo, std::string& err) {
     dev_ = device; sig_ = stereo; quit_ = false; state_ = 0;
     thread_ = CreateThread(nullptr, 0, PlayerThread, this, 0, nullptr);
+    if (!thread_) { err = "재생 스레드를 만들지 못했습니다"; return false; }
     while (state_ == 0) Sleep(5);
     if (state_ < 0) { err = err_; WaitForSingleObject(thread_, INFINITE); CloseHandle(thread_); thread_ = nullptr; return false; }
     return true;

@@ -38,6 +38,7 @@ private:
     std::vector<std::vector<float>> Pc_;      // [p][k] 상태 오차 공분산
     std::vector<float> phiSS_;                // 관측 잡음(근단 음성+잡음) PSD
     std::vector<cf> Y_, E_, G_;
+    std::vector<float> e_;                    // 오차(출력) 블록
     int head_ = 0;
     double pIn_ = 0, pOut_ = 0;
     float erleDb_;

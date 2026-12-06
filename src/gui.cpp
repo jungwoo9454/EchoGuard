@@ -106,20 +106,22 @@ bool g_testPlay = true;
 int g_initialTab = -1;            // --tab N (0 상태, 1 설정, 2 테스트, 3 정보): 처음 열 탭
 
 // ---- 유틸
-std::string ExePathU8() { wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH); return Utf8(p); }
-std::wstring ExePath() { wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH); return p; }
 
+std::wstring AutostartCommand() { return L"\"" + ExePath() + L"\" --tray"; }
 bool ReadAutostart() {
-    wchar_t buf[1024]; DWORD sz = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"EchoGuard", RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return false;
-    std::wstring v = buf;
-    return v.find(ExePath()) != std::wstring::npos;
+    DWORD sz = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"EchoGuard", RRF_RT_REG_SZ, nullptr, nullptr, &sz) != ERROR_SUCCESS || !sz) return false;
+    std::wstring v(sz / sizeof(wchar_t) + 1, L'\0');
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"EchoGuard", RRF_RT_REG_SZ, nullptr, v.data(), &sz) != ERROR_SUCCESS) return false;
+    v.resize(wcslen(v.c_str()));
+    // 정확히 이 exe 를 가리키는 등록일 때만 켜짐으로 표시 (다른 위치를 가리키면 체크 시 이 exe 로 덮어씀)
+    return v == AutostartCommand();
 }
 void WriteAutostart(bool on) {
     HKEY k;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
     if (on) {
-        std::wstring v = L"\"" + ExePath() + L"\" --tray";
+        std::wstring v = AutostartCommand();
         RegSetValueExW(k, L"EchoGuard", 0, REG_SZ, (const BYTE*)v.c_str(), DWORD((v.size() + 1) * sizeof(wchar_t)));
     } else {
         RegDeleteValueW(k, L"EchoGuard");
@@ -653,7 +655,7 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     // 하나만 실행: 이미 떠 있으면 그 창을 보여주고 끝냄
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\EchoGuard.SingleInstance");
-    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         if (HWND w = FindWindowW(kWndClass, nullptr)) PostMessageW(w, WM_SHOWME, 0, 0);
         return 0;
     }

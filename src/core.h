@@ -5,6 +5,7 @@
 #include <thread>
 
 // ---- 설정 (EchoGuard.ini)
+std::wstring ExePath();                         // 실행 파일 전체 경로 (긴 경로 지원)
 std::wstring ExeDir();
 std::wstring IniPath();                         // 읽고 쓸 ini 경로 (exe 옆 → 상위 폴더 순)
 std::wstring ResultsDir();                      // test_results 폴더

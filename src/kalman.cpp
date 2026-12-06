@@ -26,6 +26,7 @@ void KalmanAec::Reset() {
     xPrev_.assign(L_, 0.f);
     tbuf_.assign(N_, 0.f);
     X_.assign(P_, std::vector<cf>(K_));
+    e_.assign(L_, 0.f);
     W_.assign(P_, std::vector<cf>(K_));
     Pc_.assign(P_, std::vector<float>(K_, kP0));
     phiSS_.assign(K_, 0.f);
@@ -66,11 +67,17 @@ void KalmanAec::Process(const float* ref, const float* mic, float* out) {
         for (int k = 0; k < K_; ++k) Y_[k] += W[k] * X[k];
     }
     Ifft(Y_.data(), tbuf_.data());
-    float e[4096];
+    float* e = e_.data();
     double sIn = 0, sOut = 0, sRef = 0;
     for (int i = 0; i < L_; ++i) {
         e[i] = mic[i] - tbuf_[L_ + i];
         sIn += double(mic[i]) * mic[i]; sOut += double(e[i]) * e[i]; sRef += double(ref[i]) * ref[i];
+    }
+    // 안전장치: 입력 이상 등으로 값이 발산하면 필터를 초기화하고 이번 블록은 마이크를 그대로 통과
+    if (!std::isfinite(sOut) || !std::isfinite(sIn)) {
+        Reset();
+        for (int i = 0; i < L_; ++i) out[i] = std::isfinite(mic[i]) ? mic[i] : 0.f;
+        return;
     }
     // 3) 오차 스펙트럼 E = FFT([0, e]), 관측 잡음 PSD(근단 음성+잡음) 추정
     std::fill(tbuf_.begin(), tbuf_.begin() + L_, 0.f);

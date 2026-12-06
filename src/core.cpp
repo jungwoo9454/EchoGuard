@@ -8,11 +8,22 @@
 #include <random>
 #include <algorithm>
 #include <cstring>
+#include <stdexcept>
 
 // ======================================================================= 설정
+std::wstring ExePath() {
+    // MAX_PATH 보다 긴 경로에서도 잘리지 않도록 버퍼를 늘려 가며 읽음
+    std::wstring p(MAX_PATH, L'\0');
+    for (;;) {
+        DWORD n = GetModuleFileNameW(nullptr, p.data(), DWORD(p.size()));
+        if (n == 0) return {};
+        if (n < p.size()) { p.resize(n); return p; }
+        if (p.size() >= 32768) return {};
+        p.resize(p.size() * 2);
+    }
+}
 std::wstring ExeDir() {
-    wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH);
-    std::wstring s = p; return s.substr(0, s.find_last_of(L"\\/"));
+    std::wstring s = ExePath(); return s.substr(0, s.find_last_of(L"\\/"));
 }
 
 static std::string Trim(std::string s) {
@@ -32,6 +43,15 @@ int ParseNs(std::string v) {
 }
 bool ParseBool(const std::string& v) { return v == "1" || v == "true" || v == "on" || v == "yes"; }
 
+// 숫자 값 읽기: nan/inf 는 거부(예외 → 그 줄 무시), 범위 밖은 잘라냄.
+// (예: mic_gain_db=nan 이 그대로 들어가면 가상 마이크로 NaN 샘플이 나가 큰 잡음이 될 수 있음)
+static float Num(const std::string& v, float lo, float hi) {
+    float x = std::stof(v);
+    if (!std::isfinite(x)) throw std::invalid_argument("non-finite");
+    return std::clamp(x, lo, hi);
+}
+static int Int(const std::string& v, int lo, int hi) { return std::clamp(std::stoi(v), lo, hi); }
+
 void ApplyKey(Settings& s, const std::string& k, const std::string& v) {
     if (k == "mic") s.mic = Wide(v);
     else if (k == "ref") s.ref = Wide(v);
@@ -41,20 +61,20 @@ void ApplyKey(Settings& s, const std::string& k, const std::string& v) {
     else if (k == "aec_strength") s.aecStrength = v == "max" ? 2 : v == "strong" ? 1 : 0;
     else if (k == "high_pass") s.hpf = ParseBool(v);
     else if (k == "agc") s.agc = ParseBool(v);
-    else if (k == "mic_gain_db") s.micGainDb = std::stof(v);
-    else if (k == "out_gain_db") s.outGainDb = std::stof(v);
-    else if (k == "ref_wait_ms") s.refWaitMs = std::stoi(v);
-    else if (k == "ref_advance_ms") s.refAdvanceMs = std::stoi(v);
-    else if (k == "out_latency_ms") s.outLatencyMs = std::max(5, std::stoi(v));
-    else if (k == "render_pad_ms") s.renderPadMs = std::max(5, std::stoi(v));
+    else if (k == "mic_gain_db") s.micGainDb = Num(v, -40.f, 30.f);
+    else if (k == "out_gain_db") s.outGainDb = Num(v, -40.f, 30.f);
+    else if (k == "ref_wait_ms") s.refWaitMs = Int(v, 0, 200);
+    else if (k == "ref_advance_ms") s.refAdvanceMs = Int(v, -200, 500);
+    else if (k == "out_latency_ms") s.outLatencyMs = Int(v, 5, 300);
+    else if (k == "render_pad_ms") s.renderPadMs = Int(v, 5, 300);
     else if (k == "mic_raw") s.micRaw = ParseBool(v);
     else if (k == "stereo_ref") s.stereoRef = ParseBool(v);
     else if (k == "kalman") s.kalman = ParseBool(v);
-    else if (k == "kalman_noise") s.kalmanNoise = std::clamp(std::stof(v), 0.01f, 100.f);
+    else if (k == "kalman_noise") s.kalmanNoise = Num(v, 0.01f, 100.f);
     else if (k == "aec3_enabled") s.aec3On = ParseBool(v);
-    else if (k == "kalman_ms") s.kalmanMs = std::clamp(std::stoi(v), 10, 500);
-    else if (k == "kalman_track") s.kalmanTrack = std::clamp(std::stof(v), 0.9f, 1.0f);
-    else if (k.rfind("aec3.", 0) == 0) s.aec3.push_back({k.substr(5), std::stof(v)});
+    else if (k == "kalman_ms") s.kalmanMs = Int(v, 10, 500);
+    else if (k == "kalman_track") s.kalmanTrack = Num(v, 0.9f, 1.0f);
+    else if (k.rfind("aec3.", 0) == 0) s.aec3.push_back({k.substr(5), Num(v, -1e4f, 1e4f)});
 }
 
 std::wstring IniPath() {
@@ -89,8 +109,13 @@ void LoadIni(Settings& s) {
 
 bool SaveIni(const Settings& s) {
     auto f2s = [](float v) { char b[32]; sprintf_s(b, "%g", v); return std::string(b); };
+    // 값에 줄바꿈이 섞이면 ini 에 다른 키가 끼어들 수 있으므로 제거
+    auto one = [](std::string v) {
+        v.erase(std::remove_if(v.begin(), v.end(), [](char c) { return c == '\r' || c == '\n'; }), v.end());
+        return v;
+    };
     std::vector<std::pair<std::string, std::string>> kv = {
-        {"mic", Utf8(s.mic)}, {"ref", Utf8(s.ref)}, {"out", Utf8(s.out)},
+        {"mic", one(Utf8(s.mic))}, {"ref", one(Utf8(s.ref))}, {"out", one(Utf8(s.out))},
         {"echo_cancel", s.aec ? "1" : "0"}, {"aec_strength", StrengthName(s.aecStrength)},
         {"kalman", s.kalman ? "1" : "0"}, {"noise_suppression", NsName(s.ns)},
         {"high_pass", s.hpf ? "1" : "0"}, {"agc", s.agc ? "1" : "0"},

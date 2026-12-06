@@ -5,6 +5,7 @@
 #include "api/scoped_refptr.h"
 #include "api/audio/echo_canceller3_config.h"
 #include "modules/audio_processing/aec3/echo_canceller3.h"
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -12,13 +13,16 @@
 namespace {
 using Cfg = webrtc::EchoCanceller3Config;
 
+// 개수 항목: 음수를 size_t 로 바꾸면 거대한 값이 되므로 1 이상으로 (상한은 Cfg::Validate 가 다시 제한)
+size_t Blocks(float v) { return size_t(std::clamp(v, 1.f, 1000.f)); }
+
 // "aec3.이름=값" 으로 조정 가능한 AEC3 파라미터 (실험·미세 조정용)
 void ApplyOverride(Cfg& c, const std::string& k, float v) {
     auto& sp = c.suppressor;
     auto& dn = sp.dominant_nearend_detection;
     static const std::map<std::string, std::function<void(Cfg&, float)>> table = {
         // 선형 필터 길이(블록=4ms). 길수록 방 잔향을 더 많이 선형으로 지움
-        {"filter_blocks", [](Cfg& c, float v) { c.filter.refined.length_blocks = size_t(v); c.filter.coarse.length_blocks = size_t(v); }},
+        {"filter_blocks", [](Cfg& c, float v) { c.filter.refined.length_blocks = Blocks(v); c.filter.coarse.length_blocks = Blocks(v); }},
         // 말하는 중(near-end) 억제기 투명도 — 클수록 목소리를 덜 깎음
         {"ne_lf_transparent", [](Cfg& c, float v) { c.suppressor.nearend_tuning.mask_lf.enr_transparent = v; }},
         {"ne_lf_suppress", [](Cfg& c, float v) { c.suppressor.nearend_tuning.mask_lf.enr_suppress = v; }},
@@ -39,7 +43,7 @@ void ApplyOverride(Cfg& c, const std::string& k, float v) {
         {"dn_hold", [](Cfg& c, float v) { c.suppressor.dominant_nearend_detection.hold_duration = int(v); }},
         {"dn_trigger", [](Cfg& c, float v) { c.suppressor.dominant_nearend_detection.trigger_threshold = int(v); }},
         {"subband_nearend", [](Cfg& c, float v) { c.suppressor.use_subband_nearend_detection = v != 0; }},
-        {"nearend_avg_blocks", [](Cfg& c, float v) { c.suppressor.nearend_average_blocks = size_t(v); }},
+        {"nearend_avg_blocks", [](Cfg& c, float v) { c.suppressor.nearend_average_blocks = Blocks(v); }},
         // 8kHz 이상 대역: 에코 중 최대 게인 / 활성 기준
         {"hb_max_gain", [](Cfg& c, float v) { c.suppressor.high_bands_suppression.max_gain_during_echo = v; }},
         {"hb_enr", [](Cfg& c, float v) { c.suppressor.high_bands_suppression.enr_threshold = v; }},
@@ -53,7 +57,7 @@ void ApplyOverride(Cfg& c, const std::string& k, float v) {
         {"ep_onset_comp", [](Cfg& c, float v) { c.ep_strength.erle_onset_compensation_in_dominant_nearend = v != 0; }},
         {"erle_max_l", [](Cfg& c, float v) { c.erle.max_l = v; }},
         {"erle_max_h", [](Cfg& c, float v) { c.erle.max_h = v; }},
-        {"erle_sections", [](Cfg& c, float v) { c.erle.num_sections = size_t(v); }},
+        {"erle_sections", [](Cfg& c, float v) { c.erle.num_sections = Blocks(v); }},
         {"erle_onset", [](Cfg& c, float v) { c.erle.onset_detection = v != 0; }},
         {"audibility_hf", [](Cfg& c, float v) { c.echo_audibility.audibility_threshold_hf = v; }},
         {"audibility_mf", [](Cfg& c, float v) { c.echo_audibility.audibility_threshold_mf = v; }},

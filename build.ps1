@@ -56,7 +56,10 @@ $sysLibs = 'ole32.lib avrt.lib winmm.lib user32.lib shell32.lib advapi32.lib'
 
 $inc = "/I`"$inst\include\webrtc-audio-processing-2`" /I`"$inst\include`" /I`"$wap\webrtc`" /I`"$wap`" /I`"$imgui`" /I`"$imgui\backends`""
 $defs = '/DWEBRTC_WIN /D_WIN32 /DNOMINMAX /D_USE_MATH_DEFINES /D__STDC_FORMAT_MACROS=1 /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /DWEBRTC_APM_DEBUG_DUMP=0'
-$flags = "/nologo /std:c++20 /EHsc /O2 /MT /utf-8 /W3 /wd4244 /wd4267 /wd4251 $defs $inc"
+$flags = "/nologo /std:c++20 /EHsc /O2 /MT /utf-8 /W3 /wd4244 /wd4267 /wd4251 /guard:cf $defs $inc"
+# 보안: 실행 파일이 쓰는 DLL(d3d11, d3dcompiler_47 등)을 exe 폴더가 아닌 System32 에서만 읽음 → 같은 폴더에
+#       같은 이름의 DLL 을 두는 바꿔치기(DLL hijacking) 방지. CFG(/guard:cf)·ASLR·DEP 켬
+$hard = '/guard:cf /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /DEPENDENTLOADFLAG:0x800'
 
 $core = 'src\core.cpp src\audio.cpp src\aec.cpp src\kalman.cpp src\wav.cpp'
 $coreObj = ($core -split ' ' | ForEach-Object { "`"$obj\" + [IO.Path]::GetFileNameWithoutExtension($_) + '.obj"' }) -join ' '
@@ -64,9 +67,9 @@ $gui = "src\gui.cpp `"$imgui\imgui.cpp`" `"$imgui\imgui_draw.cpp`" `"$imgui\imgu
 
 $steps = @(
     "cl $flags /Fo:`"$obj\\`" /c $core",
-    "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuardCli.exe`" src\cli.cpp $coreObj /link $libArgs $sysLibs",
+    "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuardCli.exe`" src\cli.cpp $coreObj /link $hard $libArgs $sysLibs",
     "rc /nologo /fo `"$obj\gui.res`" src\gui.rc",
-    "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuard.exe`" $gui $coreObj `"$obj\gui.res`" /link /SUBSYSTEM:WINDOWS $libArgs $sysLibs gdi32.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib"
+    "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuard.exe`" $gui $coreObj `"$obj\gui.res`" /link /SUBSYSTEM:WINDOWS $hard $libArgs $sysLibs gdi32.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib"
 )
 foreach ($c in $steps) {
     cmd.exe /c "call `"$vcvars`" >nul && $c"
