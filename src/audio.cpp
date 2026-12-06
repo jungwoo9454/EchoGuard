@@ -214,12 +214,13 @@ public:
     explicit OutStage(int targetMs) : target_(targetMs * kRate / 1000.0), level_(target_) {}
     void Push(const float* d, int n) { v_.insert(v_.end(), d, d + n); }
     double Level() const { return double(v_.size() - h_) - pos_; }
-    // M 개 출력 생성. 반환: 언더런 발생 여부
-    bool Produce(float* out, int M) {
+    // 최대 M 개 출력 생성, 실제로 만든 개수를 반환.
+    // 데이터가 모자라면 거기서 멈춤 — 무음을 끼워 넣지 않음 (장치 버퍼에 남은 소리가 그동안 재생됨)
+    int Produce(float* out, int M) {
         double lv = Level();
         if (!primed_) {
             if (lv >= target_) primed_ = true;
-            else { std::fill(out, out + M, 0.f); return false; }
+            else return 0;
         }
         if (lv > target_ + kRate * 0.15) {  // 너무 밀림(150ms 초과) → 즉시 따라잡기
             size_t drop = size_t(lv - target_);
@@ -229,15 +230,11 @@ public:
         double adj = 0.004 * (level_ - target_) / target_;
         adj = std::clamp(adj, -0.002, 0.002);
         double step = 1.0 + adj;
-        bool under = false;
-        for (int m = 0; m < M; ++m) {
+        int m = 0;
+        for (; m < M; ++m) {
             size_t i = size_t(pos_);
             double t = pos_ - double(i);
-            if (h_ + i + 2 >= v_.size()) {  // 데이터 부족
-                std::fill(out + m, out + M, 0.f);
-                primed_ = false; under = true;
-                break;
-            }
+            if (h_ + i + 2 >= v_.size()) break;  // 데이터 부족 → 여기까지만
             const float* x = v_.data() + h_;
             float xm1 = i > 0 ? x[i - 1] : (h_ > 0 ? v_[h_ - 1] : x[i]);
             float x0 = x[i], x1 = x[i + 1], x2 = x[i + 2];
@@ -249,8 +246,11 @@ public:
         size_t adv = size_t(pos_);
         if (adv > 1) { adv -= 1; h_ += adv; pos_ -= double(adv); }
         if (h_ > 96000) { v_.erase(v_.begin(), v_.begin() + (h_ - 1)); h_ = 1; }
-        return under;
+        return m;
     }
+    bool Primed() const { return primed_; }
+    // 장치 버퍼까지 바닥난 진짜 언더런 뒤: 목표량이 다시 쌓일 때까지 기다림 (연속 끊김 방지)
+    void Reprime() { primed_ = false; }
 private:
     std::vector<float> v_;
     size_t h_ = 0;
@@ -259,9 +259,10 @@ private:
     bool primed_ = false;
 };
 
-struct ComInit {
-    ComInit() { CoInitializeEx(nullptr, COINIT_MULTITHREADED); }
-    ~ComInit() { CoUninitialize(); }
+struct ComInit {  // 이미 다른 방식(STA, GUI 스레드)으로 초기화된 스레드에서도 짝이 맞도록
+    HRESULT hr;
+    ComInit() : hr(CoInitializeEx(nullptr, COINIT_MULTITHREADED)) {}
+    ~ComInit() { if (SUCCEEDED(hr)) CoUninitialize(); }
 };
 
 inline bool DeviceLost(HRESULT hr) { return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING; }
@@ -406,6 +407,7 @@ int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recordin
     const int64_t waitSamples = int64_t(s.refWaitMs) * kRate / 1000;
     const int64_t advance = int64_t(s.refAdvanceMs) * kRate / 1000;
     const UINT32 padTarget = UINT32(s.renderPadMs * kRate / 1000);
+    const UINT32 lowWater = kRate * 3 / 1000;  // 가상 케이블 버퍼 최소 유지량 (3ms)
 
     DWORD taskIdx = 0;
     HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIdx);
@@ -487,14 +489,22 @@ int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recordin
             if (FAILED(hr = out.client->GetCurrentPadding(&pad))) { err = "출력 장치 분리/변경됨"; rc = 1; break; }
             if (pad < padTarget) {
                 UINT32 want = std::min(padTarget - pad, out.bufFrames - pad);
+                tmp.resize(want);
+                bool wasPrimed = outStage.Primed();
+                UINT32 n = (UINT32)outStage.Produce(tmp.data(), (int)want);
+                UINT32 write = n;
+                // 장치 버퍼가 거의 비었는데 보낼 데이터도 없을 때만 무음으로 최소량을 메움 (진짜 끊김)
+                if (pad + n < lowWater) {
+                    write = std::min(want, std::max(n, lowWater - pad));
+                    std::fill(tmp.begin() + n, tmp.begin() + write, 0.f);
+                    if (wasPrimed) { outStage.Reprime(); if (meter) meter->underruns++; }
+                }
                 BYTE* d = nullptr;
-                if (SUCCEEDED(out.ren->GetBuffer(want, &d))) {
-                    tmp.resize(want);
-                    if (outStage.Produce(tmp.data(), (int)want) && meter) meter->underruns++;
+                if (write && SUCCEEDED(out.ren->GetBuffer(write, &d))) {
                     float* f = (float*)d;
-                    for (UINT32 i = 0; i < want; ++i)
+                    for (UINT32 i = 0; i < write; ++i)
                         for (int c = 0; c < out.ch; ++c) f[i * out.ch + c] = tmp[i];
-                    out.ren->ReleaseBuffer(want, 0);
+                    out.ren->ReleaseBuffer(write, 0);
                 }
             }
             if (meter) meter->outBufMs = int((outStage.Level() + pad) * 1000 / kRate);
