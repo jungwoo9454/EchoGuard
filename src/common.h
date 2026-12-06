@@ -43,6 +43,10 @@ struct Meter {
     std::atomic<int> outBufMs{0};
     std::atomic<int> underruns{0};
     std::atomic<int64_t> frames{0};  // 처리한 10ms 프레임 수
+    void Reset() {
+        mic = -120.f; ref = -120.f; out = -120.f; erle = NAN; linErle = NAN;
+        delayMs = -1; outBufMs = 0; underruns = 0; frames = 0;
+    }
 };
 
 // 테스트용 녹음 버퍼 (모두 같은 타임라인으로 샘플 정렬됨)

@@ -19,18 +19,22 @@ Wave:XLR 마이크 ──────────────┐
 
 ## 2. 실행
 
-- `start.bat` 더블클릭 → 상태 줄이 보이면 동작 중 (`Ctrl+C` 로 종료)
+- `start.bat` 더블클릭 (또는 `build\EchoGuard.exe`) → EchoGuard 창이 뜨고 바로 동작합니다
+  - **창을 닫아도(X) 트레이에서 계속 동작**합니다. 트레이 아이콘 클릭 → 창 열기, 우클릭 → 켜기/끄기·종료
+  - 이미 실행 중일 때 다시 실행하면 떠 있는 창을 보여줍니다 (하나만 실행됨)
+  - 창 구성: **상태**(레벨·처리 전/후 그래프·에코 제거 통계) / **설정**(장치·처리·고급, '적용' 시 저장 후 다시 연결) / **테스트** / **정보**
+  - 스피커의 Windows '오디오 향상'이 켜져 있으면 창 위쪽에 경고와 '소리 설정 열기' 버튼이 나옵니다
 - Discord: 설정 → 음성 및 비디오 → **입력 장치 = CABLE Output (VB-Audio Virtual Cable)**
   - Discord 의 *에코 제거* 는 끄는 것을 권장 (이중 처리 방지). 노이즈 감소(Krisp)는 취향.
   - 출력 장치는 실제 스피커 (기본값 그대로)
 - Zoom: 오디오 → **마이크 = CABLE Output**
 - Wave Link 는 꺼도 됩니다. 마이크는 Wave:XLR 하드웨어 입력(`Mic In (2- Elgato Wave:XLR)`)을 직접 씁니다.
 
-윈도우 시작 시 자동 실행: `Win+R` → `shell:startup` → `start.bat` 바로가기를 넣기.
+윈도우 시작 시 자동 실행: 설정 탭 → **Windows 시작 시 자동 실행 (트레이로)** 체크 (현재 사용자 Run 레지스트리에 `EchoGuard.exe --tray` 등록).
 
 ## 3. 전/후 비교 테스트
 
-`test.bat` (또는 `build\EchoGuard.exe test`) — 약 35초:
+GUI 의 **테스트** 탭 → '테스트 시작' (또는 콘솔: `test.bat` = `build\EchoGuardCli.exe test`) — 약 35초:
 
 | 단계 | 할 일 | 측정 |
 |---|---|---|
@@ -46,11 +50,14 @@ Wave:XLR 마이크 ──────────────┐
 옵션: `test.bat --play 내파일.wav` (48kHz WAV 를 테스트 소리로 사용), `test.bat --no-play` (직접 유튜브 등을 틀며 측정. B 단계에서는 멈추기)
 
 기타 명령:
-- `EchoGuard.exe list` — 장치 이름 확인
-- `EchoGuard.exe selftest` — 장치 없이 합성 신호로 AEC 검증
-- `EchoGuard.exe offline mic.wav ref.wav out.wav` — 테스트 녹음을 다른 설정으로 재처리 (예: `--aec_strength=max --noise_suppression=high`)
+- `EchoGuardCli.exe list` — 장치 이름 + 스피커 오디오 향상 상태 확인
+- `EchoGuardCli.exe run` — 콘솔에서 실행 (GUI 대신, 상태 줄 표시)
+- `EchoGuardCli.exe selftest` — 장치 없이 합성 신호로 AEC 검증
+- `EchoGuardCli.exe offline mic.wav ref.wav out.wav` — 테스트 녹음을 다른 설정으로 재처리 (예: `--aec_strength=max --noise_suppression=high`)
 
-## 4. 설정 (`EchoGuard.ini`, 수정 후 EchoGuard 재시작)
+## 4. 설정 (GUI 설정 탭, 또는 `EchoGuard.ini` 직접 수정 후 재시작)
+
+GUI 에서 바꾸는 항목은 `EchoGuard.ini` 에 저장되며 주석과 고급 항목(`aec3.*` 등)은 그대로 유지됩니다.
 
 | 항목 | 기본 | 설명 |
 |---|---|---|
@@ -70,7 +77,7 @@ Wave:XLR 마이크 ──────────────┐
 
 ## 알아둘 점
 
-- 지연: 마이크 경로에 약 40~60ms 추가 (보이스챗에서는 체감 어려움)
+- 지연: 마이크 경로에 약 30~50ms 추가 (보이스챗에서는 체감 어려움)
 - 동시 대화 중 목소리 뭉개짐 보완: `normal` 은 AEC3 의 잔여 에코 잔향 추정을 짧게(0.83→0.5, 말하는 중 0.3) 조정해 말하는 동안 고역을 덜 깎습니다. 에코가 조금 남으면 `aec3.ep_len=0.83` 으로 원래대로 돌릴 수 있습니다.
 - 스피커를 **너무 크게** 틀어 찌그러지면 잔향이 조금 남을 수 있음 → 볼륨을 조금 낮추거나 `aec_strength=strong`
 - 참조 신호는 "스피커 장치로 나가는 모든 소리"입니다. Discord 출력도 같은 스피커여야 합니다.
@@ -78,7 +85,8 @@ Wave:XLR 마이크 ──────────────┐
 
 ## 빌드
 
-`pwsh -File build.ps1` — WebRTC AudioProcessing v2.1 (freedesktop) 을 MSVC 로 정적 빌드 후 `build\EchoGuard.exe` 생성.
+`pwsh -File build.ps1` — WebRTC AudioProcessing v2.1 (freedesktop) 을 MSVC 로 정적 빌드하고 Dear ImGui v1.93.1 을 받은 뒤
+`build\EchoGuard.exe` (GUI, 트레이 상주) 와 `build\EchoGuardCli.exe` (콘솔 명령) 생성. EchoGuard 가 실행 중이면 트레이에서 종료 후 빌드하세요.
 필요: Visual Studio C++ 도구, git, Python(meson 자동 설치), ninja.
 
-소스: `src/kalman.cpp` (칼만 선형 에코 제거), `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/main.cpp` (명령·테스트·분석), `src/wav.cpp` (WAV, 테스트 신호).
+소스: `src/gui.cpp` (ImGui GUI·트레이), `src/cli.cpp` (콘솔 명령), `src/core.cpp` (설정·엔진 관리·테스트), `src/kalman.cpp` (칼만 선형 에코 제거), `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/wav.cpp` (WAV, 테스트 신호).

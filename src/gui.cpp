@@ -1,0 +1,752 @@
+// EchoGuard GUI (Dear ImGui + Win32 + DirectX 11)
+//  - 창을 닫으면 트레이로 숨고 에코 제거는 계속 동작 (트레이 메뉴 '종료'로 끝냄)
+//  - 하나만 실행됨: 다시 실행하면 이미 떠 있는 창을 보여줌
+//  - EchoGuard.exe --tray : 창 없이 트레이로 시작 (Windows 시작 시 자동 실행용)
+#include "core.h"
+#include "imgui.h"
+#include "imgui_impl_win32.h"
+#include "imgui_impl_dx11.h"
+#include <windows.h>
+#include <shellapi.h>
+#include <d3d11.h>
+#include <algorithm>
+#include <cstdio>
+#include <deque>
+#include <functional>
+
+namespace {
+constexpr wchar_t kWndClass[] = L"EchoGuardWnd";
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr UINT WM_TRAY = WM_APP + 1;      // 트레이 아이콘 이벤트
+constexpr UINT WM_SHOWME = WM_APP + 2;    // 두 번째 실행 → 기존 창 보이기
+constexpr UINT kTrayId = 1;
+constexpr UINT_PTR kTimerTray = 1;
+enum { kMenuOpen = 100, kMenuToggle, kMenuQuit };
+
+// ---- D3D11 (ImGui 예제와 같은 구성)
+ID3D11Device* g_dev = nullptr;
+ID3D11DeviceContext* g_ctx = nullptr;
+IDXGISwapChain* g_swap = nullptr;
+ID3D11RenderTargetView* g_rtv = nullptr;
+bool g_occluded = false;
+UINT g_resizeW = 0, g_resizeH = 0;
+
+void CreateRenderTarget() {
+    ID3D11Texture2D* bb = nullptr;
+    g_swap->GetBuffer(0, IID_PPV_ARGS(&bb));
+    g_dev->CreateRenderTargetView(bb, nullptr, &g_rtv);
+    bb->Release();
+}
+void CleanupRenderTarget() { if (g_rtv) { g_rtv->Release(); g_rtv = nullptr; } }
+bool CreateDeviceD3D(HWND hWnd) {
+    DXGI_SWAP_CHAIN_DESC sd{};
+    sd.BufferCount = 2;
+    sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    sd.BufferDesc.RefreshRate = {60, 1};
+    sd.Flags = DXGI_SWAP_CHAIN_FLAG_ALLOW_MODE_SWITCH;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = hWnd;
+    sd.SampleDesc.Count = 1;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+    D3D_FEATURE_LEVEL fl;
+    const D3D_FEATURE_LEVEL fls[2] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, fls, 2, D3D11_SDK_VERSION,
+                                               &sd, &g_swap, &g_dev, &fl, &g_ctx);
+    if (hr == DXGI_ERROR_UNSUPPORTED)
+        hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, fls, 2, D3D11_SDK_VERSION,
+                                           &sd, &g_swap, &g_dev, &fl, &g_ctx);
+    if (hr != S_OK) return false;
+    CreateRenderTarget();
+    return true;
+}
+void CleanupDeviceD3D() {
+    CleanupRenderTarget();
+    if (g_swap) { g_swap->Release(); g_swap = nullptr; }
+    if (g_ctx) { g_ctx->Release(); g_ctx = nullptr; }
+    if (g_dev) { g_dev->Release(); g_dev = nullptr; }
+}
+
+// ---- 앱 상태
+HWND g_hwnd = nullptr;
+HICON g_icon = nullptr;
+UINT g_taskbarCreated = 0;
+bool g_visible = true;
+bool g_quitting = false;
+bool g_trayHintShown = false;
+
+EngineHost g_host;
+bool g_engineOn = true;          // 사용자가 켜 둔 상태인지
+Settings g_cfg;                  // 적용 중인 설정
+Settings g_edit;                 // 설정 탭에서 편집 중인 값
+EndpointFx g_fx;                 // 스피커 오디오 향상 상태
+bool g_cableIsDefault = false;   // Windows 기본 출력이 가상 케이블인 실수
+std::vector<DeviceInfo> g_outs, g_ins;
+bool g_autostart = false;
+
+struct History { std::deque<float> mic, out; };
+History g_hist;
+double g_lastSample = 0;
+
+// ---- 테스트 (별도 스레드)
+struct GuiTest : TestHooks {
+    std::atomic<bool> running{false}, cancel{false};
+    std::atomic<int> phase{-1}, secLeft{0};
+    std::atomic<float> mic{-120}, ref{-120}, out{-120};
+    std::mutex mu;
+    std::string report, error;
+    std::wstring dir;
+    std::thread th;
+    bool Cancelled() override { return cancel; }
+    void OnProgress(int p, int s, const Meter& m) override {
+        phase = p; secLeft = s; mic = m.mic.load(); ref = m.ref.load(); out = m.out.load();
+    }
+} g_test;
+bool g_testPlay = true;
+int g_initialTab = -1;            // --tab N (0 상태, 1 설정, 2 테스트, 3 정보): 처음 열 탭
+
+// ---- 유틸
+std::string ExePathU8() { wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH); return Utf8(p); }
+std::wstring ExePath() { wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH); return p; }
+
+bool ReadAutostart() {
+    wchar_t buf[1024]; DWORD sz = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"EchoGuard", RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return false;
+    std::wstring v = buf;
+    return v.find(ExePath()) != std::wstring::npos;
+}
+void WriteAutostart(bool on) {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    if (on) {
+        std::wstring v = L"\"" + ExePath() + L"\" --tray";
+        RegSetValueExW(k, L"EchoGuard", 0, REG_SZ, (const BYTE*)v.c_str(), DWORD((v.size() + 1) * sizeof(wchar_t)));
+    } else {
+        RegDeleteValueW(k, L"EchoGuard");
+    }
+    RegCloseKey(k);
+}
+
+std::wstring Lower(std::wstring s) { for (auto& c : s) c = (wchar_t)towlower(c); return s; }
+// 설정의 '이름 일부'와 맞는 첫 장치 (없으면 -1)
+int MatchDevice(const std::vector<DeviceInfo>& list, const std::wstring& sub) {
+    if (sub.empty()) return -1;
+    std::wstring w = Lower(sub);
+    for (size_t i = 0; i < list.size(); ++i) if (Lower(list[i].name).find(w) != std::wstring::npos) return int(i);
+    return -1;
+}
+
+void RefreshDevices() {
+    g_outs = ListDevices(0);
+    g_ins = ListDevices(1);
+    g_fx = QueryEndpointFx(g_cfg.ref);
+    g_cableIsDefault = false;
+    if (g_cfg.ref.empty())
+        for (auto& d : g_outs) if (d.isDefault && Lower(d.name).find(L"cable") != std::wstring::npos) g_cableIsDefault = true;
+}
+
+void ApplyEngine() {
+    if (g_engineOn) g_host.Start(g_cfg); else g_host.Stop();
+}
+
+// ---- 트레이
+void TrayAdd() {
+    NOTIFYICONDATAW n{sizeof(n)};
+    n.hWnd = g_hwnd; n.uID = kTrayId;
+    n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    n.uCallbackMessage = WM_TRAY;
+    n.hIcon = g_icon;
+    wcscpy_s(n.szTip, L"EchoGuard");
+    Shell_NotifyIconW(NIM_ADD, &n);
+    n.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &n);
+}
+void TrayRemove() { NOTIFYICONDATAW n{sizeof(n)}; n.hWnd = g_hwnd; n.uID = kTrayId; Shell_NotifyIconW(NIM_DELETE, &n); }
+void TraySetTip(const std::wstring& tip) {
+    NOTIFYICONDATAW n{sizeof(n)}; n.hWnd = g_hwnd; n.uID = kTrayId; n.uFlags = NIF_TIP | NIF_SHOWTIP;
+    wcsncpy_s(n.szTip, tip.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+void TrayBalloon(const wchar_t* title, const wchar_t* text) {
+    NOTIFYICONDATAW n{sizeof(n)}; n.hWnd = g_hwnd; n.uID = kTrayId; n.uFlags = NIF_INFO;
+    wcsncpy_s(n.szInfoTitle, title, _TRUNCATE); wcsncpy_s(n.szInfo, text, _TRUNCATE);
+    n.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON; n.hBalloonIcon = g_icon;
+    Shell_NotifyIconW(NIM_MODIFY, &n);
+}
+
+const char* StateText(EngineHost::State st) {
+    switch (st) {
+    case EngineHost::State::Running: return "동작 중";
+    case EngineHost::State::Starting: return "연결 중";
+    case EngineHost::State::Retrying: return "다시 연결 중";
+    case EngineHost::State::Error: return "오류";
+    default: return "꺼짐";
+    }
+}
+
+void UpdateTrayTip() {
+    auto st = g_host.GetState();
+    std::string t = std::string("EchoGuard — ") + StateText(st);
+    if (st == EngineHost::State::Running) {
+        float e = g_host.meter.erle;
+        if (!std::isnan(e)) { char b[48]; sprintf_s(b, " (에코 -%.0f dB)", e); t += b; }
+    }
+    TraySetTip(Wide(t));
+}
+
+void ShowMain() {
+    ShowWindow(g_hwnd, SW_SHOW);
+    if (IsIconic(g_hwnd)) ShowWindow(g_hwnd, SW_RESTORE);
+    SetForegroundWindow(g_hwnd);
+    g_visible = true;
+    RefreshDevices();
+}
+void HideMain() {
+    ShowWindow(g_hwnd, SW_HIDE);
+    g_visible = false;
+    if (!g_trayHintShown) {
+        g_trayHintShown = true;
+        TrayBalloon(L"EchoGuard 는 계속 동작 중", L"트레이 아이콘을 클릭하면 창이 열립니다. 끝내려면 우클릭 → 종료.");
+    }
+}
+
+void TrayMenu() {
+    HMENU m = CreatePopupMenu();
+    AppendMenuW(m, MF_STRING, kMenuOpen, L"열기");
+    AppendMenuW(m, MF_STRING | (g_engineOn ? MF_CHECKED : 0), kMenuToggle, L"에코 제거 동작");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, MF_STRING, kMenuQuit, L"종료");
+    SetMenuDefaultItem(m, kMenuOpen, FALSE);
+    POINT p; GetCursorPos(&p);
+    SetForegroundWindow(g_hwnd);  // 메뉴 밖을 클릭하면 닫히도록
+    UINT cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, p.x, p.y, 0, g_hwnd, nullptr);
+    DestroyMenu(m);
+    if (cmd == kMenuOpen) ShowMain();
+    else if (cmd == kMenuToggle) { g_engineOn = !g_engineOn; ApplyEngine(); UpdateTrayTip(); }
+    else if (cmd == kMenuQuit) { g_quitting = true; DestroyWindow(g_hwnd); }
+}
+
+// ---- 그리기 도우미
+ImVec4 Hex(unsigned rgb, float a = 1.f) { return ImVec4(((rgb >> 16) & 255) / 255.f, ((rgb >> 8) & 255) / 255.f, (rgb & 255) / 255.f, a); }
+const ImVec4 kOk = Hex(0x22C55E), kWarn = Hex(0xF59E0B), kBad = Hex(0xEF4444), kDim = Hex(0x94A3B8), kAccent = Hex(0x3B82F6);
+
+// dBFS 레벨 막대 (-80..0)
+void LevelBar(const char* label, float db) {
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(ImGui::GetFontSize() * 7.5f);
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float w = ImGui::GetContentRegionAvail().x - ImGui::GetFontSize() * 5.f, h = ImGui::GetFrameHeight() * 0.7f;
+    p.y += (ImGui::GetFrameHeight() - h) * 0.5f - ImGui::GetStyle().FramePadding.y;
+    auto* dl = ImGui::GetWindowDrawList();
+    float t = std::clamp((db + 80.f) / 80.f, 0.f, 1.f);
+    ImU32 col = ImGui::GetColorU32(db > -6 ? kBad : db > -20 ? kWarn : kOk);
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), ImGui::GetColorU32(Hex(0x1E293B)), 3.f);
+    if (t > 0) dl->AddRectFilled(p, ImVec2(p.x + w * t, p.y + h), col, 3.f);
+    for (int m = -60; m <= -10; m += 10) {  // 눈금
+        float x = p.x + w * (m + 80.f) / 80.f;
+        dl->AddLine(ImVec2(x, p.y), ImVec2(x, p.y + h), ImGui::GetColorU32(Hex(0x0F172A, 0.6f)));
+    }
+    ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.y * 2));
+    ImGui::SameLine();
+    if (db <= -119) ImGui::TextDisabled("   -∞ dB"); else ImGui::Text("%6.1f dB", db);
+}
+
+// 최근 10초 마이크(회색) / 출력(파랑) 레벨
+void HistoryPlot(float height) {
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    float w = ImGui::GetContentRegionAvail().x;
+    auto* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(p, ImVec2(p.x + w, p.y + height), ImGui::GetColorU32(Hex(0x0F172A)), 4.f);
+    for (int m = -60; m <= -20; m += 20) {
+        float y = p.y + height * (1 - (m + 80.f) / 80.f);
+        dl->AddLine(ImVec2(p.x, y), ImVec2(p.x + w, y), ImGui::GetColorU32(Hex(0x334155, 0.6f)));
+        char b[16]; sprintf_s(b, "%d", m);
+        dl->AddText(ImVec2(p.x + 4, y - ImGui::GetFontSize()), ImGui::GetColorU32(kDim), b);
+    }
+    auto draw = [&](const std::deque<float>& v, ImU32 col, float thick) {
+        if (v.size() < 2) return;
+        std::vector<ImVec2> pts;
+        size_t n = v.size(), cap = 300;
+        for (size_t i = 0; i < n; ++i) {
+            float x = p.x + w * float(cap - n + i) / float(cap - 1);
+            float y = p.y + height * (1 - std::clamp((v[i] + 80.f) / 80.f, 0.f, 1.f));
+            pts.push_back(ImVec2(x, y));
+        }
+        dl->AddPolyline(pts.data(), int(pts.size()), col, 0, thick);
+    };
+    draw(g_hist.mic, ImGui::GetColorU32(Hex(0x94A3B8, 0.8f)), 1.5f);
+    draw(g_hist.out, ImGui::GetColorU32(kAccent), 2.f);
+    ImGui::Dummy(ImVec2(w, height));
+    ImGui::TextColored(kDim, "■ 마이크 원음"); ImGui::SameLine(); ImGui::TextColored(kAccent, "■ 처리 후 (Discord 로 가는 소리)");
+}
+
+void Card(const ImVec4& col, const char* id, const std::function<void()>& body) {
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(col.x, col.y, col.z, 0.12f));
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(col.x, col.y, col.z, 0.6f));
+    ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY);
+    body();
+    ImGui::EndChild();
+    ImGui::PopStyleColor(2);
+}
+
+// ---- 화면 구성
+void DrawHeader() {
+    auto st = g_host.GetState();
+    ImVec4 c = st == EngineHost::State::Running ? kOk : st == EngineHost::State::Error ? kBad
+             : st == EngineHost::State::Stopped ? kDim : kWarn;
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.45f);
+    ImGui::TextColored(c, "●"); ImGui::SameLine();
+    ImGui::Text("EchoGuard  —  %s", StateText(st));
+    ImGui::PopFont();
+    float bw = ImGui::GetFontSize() * 7.f;
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - bw - ImGui::GetStyle().WindowPadding.x);
+    ImGui::PushStyleColor(ImGuiCol_Button, g_engineOn ? Hex(0x334155) : Hex(0x15803D));
+    if (ImGui::Button(g_engineOn ? "끄기" : "켜기", ImVec2(bw, 0))) { g_engineOn = !g_engineOn; ApplyEngine(); }
+    ImGui::PopStyleColor();
+
+    std::string msg = g_host.Message();
+    if (st == EngineHost::State::Error || st == EngineHost::State::Retrying)
+        ImGui::TextColored(st == EngineHost::State::Error ? kBad : kWarn, "%s", msg.c_str());
+    else if (st == EngineHost::State::Stopped)
+        ImGui::TextColored(kDim, "꺼져 있으면 Discord/Zoom 마이크(CABLE Output)에 소리가 가지 않습니다.");
+    else
+        ImGui::TextColored(kDim, "Discord/Zoom 입력 장치 = \"CABLE Output\"   ·   창을 닫아도 트레이에서 계속 동작");
+
+    if (g_fx.Active()) {
+        ImGui::Spacing();
+        Card(kWarn, "fxcard", [] {
+            ImGui::TextColored(kWarn, "스피커 '오디오 향상'이 켜져 있습니다 (%s)", g_fx.Describe().c_str());
+            ImGui::TextWrapped("이 효과가 스피커 소리를 바꿔서 에코가 '그대로' 지워지지 않고(측정 선형 제거 약 2 dB), "
+                               "억제기가 대신 깎으면서 동시 대화 때 목소리가 뭉개집니다. 끄는 것을 권장합니다: "
+                               "설정 → 시스템 → 소리 → %s → 오디오 향상 → 끔", Utf8(g_fx.deviceName).c_str());
+            if (ImGui::Button("소리 설정 열기")) OpenSoundSettings();
+            ImGui::SameLine();
+            if (ImGui::Button("다시 확인")) RefreshDevices();
+        });
+    }
+    if (g_cableIsDefault) {
+        ImGui::Spacing();
+        Card(kBad, "cablecard", [] {
+            ImGui::TextColored(kBad, "Windows 기본 출력 장치가 \"CABLE Input\" 입니다");
+            ImGui::TextWrapped("스피커 소리를 참조로 쓸 수 없습니다. 기본 출력을 실제 스피커로 바꿔 주세요.");
+            if (ImGui::Button("소리 설정 열기##cable")) OpenSoundSettings();
+        });
+    }
+}
+
+void DrawStatus() {
+    const Meter& m = g_host.meter;
+    ImGui::SeparatorText("레벨");
+    LevelBar("마이크", m.mic);
+    LevelBar("스피커 소리", m.ref);
+    LevelBar("처리 후 출력", m.out);
+    ImGui::Spacing();
+    HistoryPlot(ImGui::GetFontSize() * 7.f);
+
+    ImGui::SeparatorText("에코 제거 통계");
+    float e = m.erle, le = m.linErle;
+    int d = m.delayMs;
+    if (ImGui::BeginTable("stats", 2, ImGuiTableFlags_SizingStretchProp)) {
+        auto row = [](const char* k, const char* v, const char* tip) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn(); ImGui::TextColored(kDim, "%s", k); if (tip) ImGui::SetItemTooltip("%s", tip);
+            ImGui::TableNextColumn(); ImGui::TextUnformatted(v);
+        };
+        char b[64];
+        sprintf_s(b, std::isnan(e) ? "-" : "%.0f dB", e);
+        row("AEC3 에코 감소 (ERLE)", b, "AEC3 내부 추정치. 스피커 소리가 있을 때 의미 있음");
+        if (g_cfg.kalman) {
+            sprintf_s(b, std::isnan(le) ? "-" : "%.1f dB", le);
+            row("칼만 선형 제거", b, "1단계 칼만 필터가 '그대로' 지운 양. 높을수록 억제기가 덜 깎아 목소리가 덜 뭉개짐.\n"
+                                  "스피커만 나올 때 기준이며, 내가 말하는 중에는 낮게 보입니다.");
+        }
+        sprintf_s(b, d < 0 ? "-" : "%d ms", d); row("추정 에코 지연", b, nullptr);
+        sprintf_s(b, "%d ms", m.outBufMs.load()); row("출력 버퍼", b, "가상 케이블로 보내기 전 대기 중인 양");
+        sprintf_s(b, "%d", m.underruns.load()); row("끊김(언더런)", b, "출력 데이터가 모자랐던 횟수. 계속 늘면 out_latency_ms 를 올려 보세요");
+        ImGui::EndTable();
+    }
+}
+
+template <class F>
+bool DeviceCombo(const char* label, const std::vector<DeviceInfo>& list, std::wstring& value, bool allowDefault, F&& filter) {
+    int sel = MatchDevice(list, value);
+    std::string preview = value.empty() ? (allowDefault ? "Windows 기본 장치 따라가기" : "Windows 기본 장치")
+                        : sel >= 0 ? Utf8(list[sel].name) : Utf8(value) + "  (연결 안 됨)";
+    bool changed = false;
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::BeginCombo(label, preview.c_str())) {
+        if (allowDefault && ImGui::Selectable("Windows 기본 장치 따라가기", value.empty())) { value.clear(); changed = true; }
+        for (size_t i = 0; i < list.size(); ++i) {
+            if (!filter(list[i])) continue;
+            std::string n = Utf8(list[i].name) + (list[i].isDefault ? "   (기본)" : "");
+            if (ImGui::Selectable((n + "##" + std::to_string(i)).c_str(), int(i) == sel)) { value = list[i].name; changed = true; }
+        }
+        ImGui::EndCombo();
+    }
+    return changed;
+}
+
+bool SameSettings(const Settings& a, const Settings& b) {
+    return a.mic == b.mic && a.ref == b.ref && a.out == b.out && a.aec == b.aec && a.aecStrength == b.aecStrength &&
+           a.kalman == b.kalman && a.ns == b.ns && a.hpf == b.hpf && a.agc == b.agc && a.micGainDb == b.micGainDb &&
+           a.outGainDb == b.outGainDb && a.kalmanMs == b.kalmanMs && a.kalmanTrack == b.kalmanTrack &&
+           a.kalmanNoise == b.kalmanNoise && a.refAdvanceMs == b.refAdvanceMs;
+}
+
+void DrawSettings() {
+    Settings& s = g_edit;
+    auto notCable = [](const DeviceInfo& d) { return Lower(d.name).find(L"cable") == std::wstring::npos; };
+    auto any = [](const DeviceInfo&) { return true; };
+
+    ImGui::SeparatorText("장치");
+    ImGui::TextColored(kDim, "마이크");
+    DeviceCombo("##mic", g_ins, s.mic, false, notCable);
+    ImGui::TextColored(kDim, "스피커 (에코 참조 — 소리가 실제로 나오는 장치)");
+    DeviceCombo("##ref", g_outs, s.ref, true, notCable);
+    ImGui::TextColored(kDim, "출력 (가상 마이크 — Discord 에서는 \"CABLE Output\" 선택)");
+    DeviceCombo("##out", g_outs, s.out, false, any);
+    if (ImGui::SmallButton("장치 목록 새로고침")) RefreshDevices();
+
+    ImGui::SeparatorText("처리");
+    ImGui::Checkbox("에코 제거", &s.aec);
+    ImGui::BeginDisabled(!s.aec);
+    ImGui::Checkbox("칼만 필터 (1단계 선형 에코 제거)", &s.kalman);
+    ImGui::SetItemTooltip("에코를 먼저 '그대로' 빼서 억제기가 덜 깎게 함 → 동시 대화 때 목소리가 덜 뭉개짐 (CPU +1%%)");
+    const char* strengths[] = {"보통 (권장 — 목소리 보존 우선)", "강하게 (말하는 중에도 잔여 에코를 더 누름)", "최대 (목소리가 깎일 수 있음)"};
+    ImGui::SetNextItemWidth(-1);
+    ImGui::Combo("##strength", &s.aecStrength, strengths, 3);
+    ImGui::EndDisabled();
+    const char* nsNames[] = {"노이즈 제거 끔", "노이즈 제거 낮음", "노이즈 제거 보통", "노이즈 제거 높음", "노이즈 제거 매우 높음"};
+    int ns = s.ns + 1;
+    ImGui::SetNextItemWidth(-1);
+    if (ImGui::Combo("##ns", &ns, nsNames, 5)) s.ns = ns - 1;
+    ImGui::Checkbox("저역(럼블) 제거", &s.hpf); ImGui::SameLine(ImGui::GetFontSize() * 12);
+    ImGui::Checkbox("자동 음량(AGC)", &s.agc);
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SliderFloat("마이크 게인", &s.micGainDb, -20.f, 20.f, "%+.0f dB");
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::SliderFloat("출력 게인", &s.outGainDb, -20.f, 20.f, "%+.0f dB");
+
+    if (ImGui::CollapsingHeader("고급")) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        ImGui::SliderInt("칼만 필터 길이", &s.kalmanMs, 40, 400, "%d ms");
+        ImGui::SetItemTooltip("에코 지연 + 방 잔향을 덮어야 함. 기본 200 ms");
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        ImGui::SliderFloat("칼만 추적 계수", &s.kalmanTrack, 0.99f, 0.9999f, "%.4f");
+        ImGui::SetItemTooltip("작을수록 바뀌는 에코 경로를 빨리 따라감 (너무 작으면 불안정). 기본 0.999");
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        ImGui::SliderFloat("칼만 관측 잡음 가중", &s.kalmanNoise, 0.25f, 8.f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        ImGui::SetItemTooltip("클수록 동시 대화 중 필터가 덜 흔들림, 작을수록 빨리 적응. 기본 1");
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+        ImGui::SliderInt("참조 앞당김", &s.refAdvanceMs, -50, 200, "%d ms");
+        ImGui::SetItemTooltip("테스트 보고서가 권할 때만 바꾸세요. 기본 0");
+        ImGui::TextColored(kDim, "그 밖의 항목(aec3.* 등)은 EchoGuard.ini 에서 직접 수정");
+    }
+
+    ImGui::Spacing();
+    bool dirty = !SameSettings(g_edit, g_cfg);
+    ImGui::BeginDisabled(!dirty);
+    ImGui::PushStyleColor(ImGuiCol_Button, dirty ? Hex(0x2563EB) : Hex(0x334155));
+    if (ImGui::Button("적용 (저장 후 다시 연결)", ImVec2(ImGui::GetFontSize() * 13, 0))) {
+        g_cfg = g_edit;
+        if (!SaveIni(g_cfg)) TrayBalloon(L"EchoGuard", L"설정 파일을 저장하지 못했습니다");
+        RefreshDevices();
+        ApplyEngine();
+    }
+    ImGui::PopStyleColor();
+    ImGui::SameLine();
+    if (ImGui::Button("되돌리기")) g_edit = g_cfg;
+    ImGui::EndDisabled();
+    if (dirty) { ImGui::SameLine(); ImGui::TextColored(kWarn, "저장 안 된 변경"); }
+
+    ImGui::SeparatorText("실행");
+    if (ImGui::Checkbox("Windows 시작 시 자동 실행 (트레이로)", &g_autostart)) WriteAutostart(g_autostart);
+    ImGui::TextColored(kDim, "설정 파일: %s", Utf8(IniPath()).c_str());
+}
+
+void StartTest() {
+    if (g_test.th.joinable()) g_test.th.join();
+    g_test.cancel = false; g_test.phase = -1; g_test.running = true;
+    { std::lock_guard<std::mutex> l(g_test.mu); g_test.report.clear(); g_test.error.clear(); g_test.dir.clear(); }
+    Settings s = g_cfg;
+    bool noPlay = !g_testPlay;
+    g_test.th = std::thread([s, noPlay] {
+        TestResult r; std::string err;
+        int rc = RunTest(s, L"", noPlay, g_test, r, err);
+        std::lock_guard<std::mutex> l(g_test.mu);
+        if (rc == 0) { g_test.report = r.report; g_test.dir = r.dir; }
+        else if (rc == 1) g_test.error = "취소됨";
+        else g_test.error = err;
+        g_test.running = false;
+    });
+}
+
+void DrawTest() {
+    if (!g_test.running) {
+        ImGui::TextWrapped("약 35초 동안 처리 전/후를 녹음해 에코 제거량과 목소리 보존을 측정합니다. "
+                           "스피커 볼륨은 평소 크기로, 마이크는 평소 위치에 두세요. "
+                           "(테스트 중에도 EchoGuard 는 계속 동작합니다)");
+        ImGui::Checkbox("테스트 소리 재생 (끄면 A/C 단계에 직접 유튜브·음악을 틀기)", &g_testPlay);
+        ImGui::PushStyleColor(ImGuiCol_Button, Hex(0x2563EB));
+        if (ImGui::Button("테스트 시작", ImVec2(ImGui::GetFontSize() * 10, ImGui::GetFrameHeight() * 1.3f))) StartTest();
+        ImGui::PopStyleColor();
+    } else {
+        int p = g_test.phase;
+        if (p < 0) ImGui::Text("준비 중...");
+        else {
+            const TestPhase& ph = kTestPhases[p];
+            ImGui::TextColored(kDim, "단계 %d/4  [%s]", p + 1, ph.key);
+            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.6f);
+            ImGui::TextColored(p == 2 || p == 3 ? kOk : kWarn, "%s", ph.msg);
+            ImGui::PopFont();
+            float frac = 1.f - float(g_test.secLeft - 1) / float(ph.sec);
+            char b[32]; sprintf_s(b, "%d초 남음", g_test.secLeft.load());
+            ImGui::ProgressBar(std::clamp(frac, 0.f, 1.f), ImVec2(-1, 0), b);
+            ImGui::Spacing();
+            LevelBar("마이크", g_test.mic);
+            LevelBar("스피커 소리", g_test.ref);
+            LevelBar("처리 후", g_test.out);
+        }
+        if (ImGui::Button("취소")) g_test.cancel = true;
+    }
+
+    std::lock_guard<std::mutex> l(g_test.mu);
+    if (!g_test.error.empty()) ImGui::TextColored(kBad, "테스트: %s", g_test.error.c_str());
+    if (!g_test.report.empty()) {
+        ImGui::SeparatorText("결과");
+        if (ImGui::Button("결과 폴더 열기")) ShellExecuteW(nullptr, L"open", g_test.dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        ImGui::SameLine();
+        if (ImGui::Button("전/후 들어보기")) {
+            std::wstring f = g_test.dir + L"\\0_before_then_after.wav";
+            ShellExecuteW(nullptr, L"open", f.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        }
+        ImGui::InputTextMultiline("##report", g_test.report.data(), g_test.report.size() + 1, ImVec2(-1, -1),
+                                  ImGuiInputTextFlags_ReadOnly);
+    }
+}
+
+void DrawAbout() {
+    ImGui::TextWrapped("스피커 소리(상대방 목소리·음악·게임)가 마이크로 새는 것을 지워서 가상 마이크(VB-CABLE)로 보냅니다.");
+    ImGui::Spacing();
+    ImGui::TextColored(kDim, "처리 순서");
+    ImGui::BulletText("마이크 + 스피커 루프백(참조) → 칼만 필터(PBFDKF, 선형 에코)");
+    ImGui::BulletText("→ WebRTC AEC3 (남은 에코 제거·억제) → 노이즈 제거 → CABLE Input");
+    ImGui::Spacing();
+    ImGui::TextColored(kDim, "콘솔 명령 (build 폴더의 EchoGuardCli.exe)");
+    ImGui::BulletText("list — 장치 목록과 스피커 오디오 향상 상태");
+    ImGui::BulletText("test — 전/후 비교 테스트 (GUI 의 테스트 탭과 같음)");
+    ImGui::BulletText("offline mic.wav ref.wav out.wav — 녹음 재처리, selftest — 합성 신호 검증");
+    ImGui::Spacing();
+    ImGui::TextColored(kDim, "오픈소스: WebRTC AudioProcessing (BSD), Dear ImGui (MIT), pffft (BSD)");
+}
+
+void DrawUi() {
+    ImGuiIO& io = ImGui::GetIO();
+    ImGui::SetNextWindowPos(ImVec2(0, 0));
+    ImGui::SetNextWindowSize(io.DisplaySize);
+    ImGui::Begin("main", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
+                                  ImGuiWindowFlags_NoBringToFrontOnFocus);
+    DrawHeader();
+    ImGui::Spacing();
+    if (ImGui::BeginTabBar("tabs")) {
+        auto fl = [](int i) { return g_initialTab == i ? ImGuiTabItemFlags_SetSelected : ImGuiTabItemFlags_None; };
+        auto tab = [&](const char* name, int i, void (*body)()) {
+            if (!ImGui::BeginTabItem(name, nullptr, fl(i))) return;
+            ImGui::BeginChild("body", ImVec2(0, 0), ImGuiChildFlags_None);  // 내용이 길면 스크롤
+            body();
+            ImGui::EndChild();
+            ImGui::EndTabItem();
+        };
+        tab("상태", 0, DrawStatus);
+        tab("설정", 1, DrawSettings);
+        tab("테스트", 2, DrawTest);
+        tab("정보", 3, DrawAbout);
+        g_initialTab = -1;
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+}
+
+void SampleHistory() {
+    double now = ImGui::GetTime();
+    if (now - g_lastSample < 1.0 / 30) return;
+    g_lastSample = now;
+    auto push = [](std::deque<float>& d, float v) { d.push_back(v); while (d.size() > 300) d.pop_front(); };
+    push(g_hist.mic, g_host.meter.mic);
+    push(g_hist.out, g_host.meter.out);
+}
+
+void SetupStyle(float scale) {
+    ImGuiStyle& st = ImGui::GetStyle();
+    ImGui::StyleColorsDark();
+    st.WindowPadding = ImVec2(16, 14);
+    st.FramePadding = ImVec2(10, 6);
+    st.ItemSpacing = ImVec2(10, 8);
+    st.FrameRounding = 5; st.GrabRounding = 5; st.ChildRounding = 6; st.TabRounding = 5; st.PopupRounding = 5;
+    st.WindowBorderSize = 0;
+    ImVec4* c = st.Colors;
+    c[ImGuiCol_WindowBg] = Hex(0x0B1220);
+    c[ImGuiCol_ChildBg] = Hex(0x0B1220);
+    c[ImGuiCol_PopupBg] = Hex(0x111827);
+    c[ImGuiCol_FrameBg] = Hex(0x1E293B);
+    c[ImGuiCol_FrameBgHovered] = Hex(0x263449);
+    c[ImGuiCol_FrameBgActive] = Hex(0x2D3D55);
+    c[ImGuiCol_Button] = Hex(0x334155);
+    c[ImGuiCol_ButtonHovered] = Hex(0x3B82F6);
+    c[ImGuiCol_ButtonActive] = Hex(0x2563EB);
+    c[ImGuiCol_Header] = Hex(0x1E3A8A, 0.6f);
+    c[ImGuiCol_HeaderHovered] = Hex(0x2563EB, 0.6f);
+    c[ImGuiCol_HeaderActive] = Hex(0x2563EB);
+    c[ImGuiCol_Tab] = Hex(0x1E293B);
+    c[ImGuiCol_TabHovered] = Hex(0x3B82F6);
+    c[ImGuiCol_TabSelected] = Hex(0x2563EB);
+    c[ImGuiCol_CheckMark] = Hex(0x60A5FA);
+    c[ImGuiCol_SliderGrab] = Hex(0x3B82F6);
+    c[ImGuiCol_SliderGrabActive] = Hex(0x60A5FA);
+    c[ImGuiCol_Separator] = Hex(0x334155);
+    c[ImGuiCol_Text] = Hex(0xE2E8F0);
+    c[ImGuiCol_TextDisabled] = Hex(0x64748B);
+    c[ImGuiCol_PlotHistogram] = Hex(0x3B82F6);
+    st.ScaleAllSizes(scale);
+    st.FontScaleDpi = scale;
+    st.FontSizeBase = 16.f;
+}
+}  // namespace
+
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
+static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
+    if (msg == g_taskbarCreated && g_taskbarCreated) { TrayAdd(); return 0; }  // 탐색기가 재시작되면 아이콘 다시 등록
+    switch (msg) {
+    case WM_SIZE:
+        if (wParam == SIZE_MINIMIZED) return 0;
+        g_resizeW = LOWORD(lParam); g_resizeH = HIWORD(lParam);
+        return 0;
+    case WM_GETMINMAXINFO: {
+        auto* mm = (MINMAXINFO*)lParam;
+        mm->ptMinTrackSize = {480, 520};
+        return 0;
+    }
+    case WM_CLOSE:
+        if (!g_quitting) { HideMain(); return 0; }  // X 는 트레이로 숨기기
+        break;
+    case WM_TRAY:
+        switch (LOWORD(lParam)) {
+        case WM_LBUTTONUP: case NIN_SELECT: case NIN_KEYSELECT: ShowMain(); break;
+        case WM_RBUTTONUP: case WM_CONTEXTMENU: TrayMenu(); break;
+        }
+        return 0;
+    case WM_SHOWME: ShowMain(); return 0;
+    case WM_TIMER: if (wParam == kTimerTray) UpdateTrayTip(); return 0;
+    case WM_SYSCOMMAND:
+        if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
+        break;
+    case WM_DESTROY:
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hWnd, msg, wParam, lParam);
+}
+
+int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
+    // 하나만 실행: 이미 떠 있으면 그 창을 보여주고 끝냄
+    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\EchoGuard.SingleInstance");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (HWND w = FindWindowW(kWndClass, nullptr)) PostMessageW(w, WM_SHOWME, 0, 0);
+        return 0;
+    }
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // ShellExecute 용
+    bool startHidden = cmdLine && wcsstr(cmdLine, L"--tray");
+    if (cmdLine && wcsstr(cmdLine, L"--paused")) g_engineOn = false;
+    if (const wchar_t* t = cmdLine ? wcsstr(cmdLine, L"--tab ") : nullptr) g_initialTab = _wtoi(t + 6);  // 에코 제거를 꺼진 상태로 시작
+
+    ImGui_ImplWin32_EnableDpiAwareness();
+    float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+
+    g_icon = LoadIconW(hInst, MAKEINTRESOURCEW(1));
+    WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, WndProc, 0, 0, hInst, g_icon, LoadCursor(nullptr, IDC_ARROW), nullptr, nullptr, kWndClass, g_icon};
+    RegisterClassExW(&wc);
+    int w = int(560 * scale), h = int(760 * scale);
+    RECT wa; SystemParametersInfoW(SPI_GETWORKAREA, 0, &wa, 0);
+    g_hwnd = CreateWindowW(kWndClass, L"EchoGuard", WS_OVERLAPPEDWINDOW, wa.left + (wa.right - wa.left - w) / 2,
+                           wa.top + (wa.bottom - wa.top - h) / 2, w, h, nullptr, nullptr, hInst, nullptr);
+    if (!CreateDeviceD3D(g_hwnd)) { CleanupDeviceD3D(); return 1; }
+    g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    TrayAdd();
+    SetTimer(g_hwnd, kTimerTray, 1000, nullptr);
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;  // imgui.ini 를 만들지 않음
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    SetupStyle(scale);
+    ImGui_ImplWin32_Init(g_hwnd);
+    ImGui_ImplDX11_Init(g_dev, g_ctx);
+    // 한글: 맑은 고딕 (필요한 글자를 그때그때 불러옴). 없으면 기본 글꼴
+    if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\malgun.ttf")) io.Fonts->AddFontDefault();
+
+    LoadIni(g_cfg);
+    g_edit = g_cfg;
+    g_autostart = ReadAutostart();
+    RefreshDevices();
+    ApplyEngine();
+    if (startHidden) { g_visible = false; g_trayHintShown = true; }
+    else { ShowWindow(g_hwnd, SW_SHOWDEFAULT); UpdateWindow(g_hwnd); }
+    UpdateTrayTip();
+
+    bool done = false;
+    while (!done) {
+        if (!g_visible) {
+            // 숨겨져 있으면 그리지 않고 메시지만 기다림 (CPU 0 에 가깝게)
+            MSG msg;
+            if (GetMessageW(&msg, nullptr, 0, 0) <= 0) break;
+            TranslateMessage(&msg); DispatchMessageW(&msg);
+            continue;
+        }
+        // 약 30fps 로 제한 (입력이 오면 즉시 깸)
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, 33, QS_ALLINPUT);
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg); DispatchMessageW(&msg);
+            if (msg.message == WM_QUIT) done = true;
+        }
+        if (done || !g_visible) continue;
+        if (g_occluded && g_swap->Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED) { Sleep(50); continue; }
+        g_occluded = false;
+        if (g_resizeW && g_resizeH) {
+            CleanupRenderTarget();
+            g_swap->ResizeBuffers(0, g_resizeW, g_resizeH, DXGI_FORMAT_UNKNOWN, 0);
+            g_resizeW = g_resizeH = 0;
+            CreateRenderTarget();
+        }
+        ImGui_ImplDX11_NewFrame();
+        ImGui_ImplWin32_NewFrame();
+        ImGui::NewFrame();
+        SampleHistory();
+        DrawUi();
+        ImGui::Render();
+        const float clear[4] = {0.043f, 0.071f, 0.125f, 1.f};
+        g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+        g_ctx->ClearRenderTargetView(g_rtv, clear);
+        ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+        g_occluded = g_swap->Present(1, 0) == DXGI_STATUS_OCCLUDED;
+    }
+
+    g_test.cancel = true;
+    if (g_test.th.joinable()) g_test.th.join();
+    g_host.Stop();
+    KillTimer(g_hwnd, kTimerTray);
+    TrayRemove();
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    ImGui::DestroyContext();
+    CleanupDeviceD3D();
+    if (IsWindow(g_hwnd)) DestroyWindow(g_hwnd);
+    UnregisterClassW(kWndClass, hInst);
+    CoUninitialize();
+    if (mutex) { ReleaseMutex(mutex); CloseHandle(mutex); }
+    return 0;
+}
