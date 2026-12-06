@@ -152,7 +152,9 @@ void ApplyEngine() {
 }
 
 // ---- 트레이
+std::wstring g_tipCache;  // 마지막으로 설정한 트레이 툴팁
 void TrayAdd() {
+    g_tipCache.clear();  // 새로 등록하면 툴팁도 다시 설정해야 함
     NOTIFYICONDATAW n{sizeof(n)};
     n.hWnd = g_hwnd; n.uID = kTrayId;
     n.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
@@ -165,6 +167,8 @@ void TrayAdd() {
 }
 void TrayRemove() { NOTIFYICONDATAW n{sizeof(n)}; n.hWnd = g_hwnd; n.uID = kTrayId; Shell_NotifyIconW(NIM_DELETE, &n); }
 void TraySetTip(const std::wstring& tip) {
+    if (tip == g_tipCache) return;  // 1초마다 같은 내용을 다시 보내지 않음
+    g_tipCache = tip;
     NOTIFYICONDATAW n{sizeof(n)}; n.hWnd = g_hwnd; n.uID = kTrayId; n.uFlags = NIF_TIP | NIF_SHOWTIP;
     wcsncpy_s(n.szTip, tip.c_str(), _TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY, &n);
@@ -267,7 +271,8 @@ void HistoryPlot(float height) {
     }
     auto draw = [&](const std::deque<float>& v, ImU32 col, float thick) {
         if (v.size() < 2) return;
-        std::vector<ImVec2> pts;
+        static std::vector<ImVec2> pts;  // 매 프레임 할당하지 않도록 재사용
+        pts.clear();
         size_t n = v.size(), cap = 300;
         for (size_t i = 0; i < n; ++i) {
             float x = p.x + w * float(cap - n + i) / float(cap - 1);
@@ -620,7 +625,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg
 
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam)) return true;
-    if (msg == g_taskbarCreated && g_taskbarCreated) { TrayAdd(); return 0; }  // 탐색기가 재시작되면 아이콘 다시 등록
+    if (msg == g_taskbarCreated && g_taskbarCreated) { TrayAdd(); UpdateTrayTip(); return 0; }  // 탐색기가 재시작되면 아이콘 다시 등록
     switch (msg) {
     case WM_SIZE:
         if (wParam == SIZE_MINIMIZED) return 0;
@@ -661,8 +666,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);  // ShellExecute 용
     bool startHidden = cmdLine && wcsstr(cmdLine, L"--tray");
-    if (cmdLine && wcsstr(cmdLine, L"--paused")) g_engineOn = false;
-    if (const wchar_t* t = cmdLine ? wcsstr(cmdLine, L"--tab ") : nullptr) g_initialTab = _wtoi(t + 6);  // 에코 제거를 꺼진 상태로 시작
+    if (cmdLine && wcsstr(cmdLine, L"--paused")) g_engineOn = false;  // 에코 제거를 꺼진 상태로 시작
+    if (const wchar_t* t = cmdLine ? wcsstr(cmdLine, L"--tab ") : nullptr) g_initialTab = _wtoi(t + 6);  // 처음 열 탭
 
     ImGui_ImplWin32_EnableDpiAwareness();
     float scale = ImGui_ImplWin32_GetDpiScaleForMonitor(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
@@ -701,15 +706,15 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
 
     bool done = false;
     while (!done) {
-        if (!g_visible) {
-            // 숨겨져 있으면 그리지 않고 메시지만 기다림 (CPU 0 에 가깝게)
+        if (!g_visible || IsIconic(g_hwnd)) {
+            // 숨김/최소화 상태면 그리지 않고 메시지만 기다림 (CPU 0 에 가깝게)
             MSG msg;
             if (GetMessageW(&msg, nullptr, 0, 0) <= 0) break;
             TranslateMessage(&msg); DispatchMessageW(&msg);
             continue;
         }
-        // 약 30fps 로 제한 (입력이 오면 즉시 깸)
-        MsgWaitForMultipleObjects(0, nullptr, FALSE, 33, QS_ALLINPUT);
+        // 앞에 있으면 약 30fps, 다른 창을 보고 있으면 약 15fps (입력이 오면 즉시 깸)
+        MsgWaitForMultipleObjects(0, nullptr, FALSE, GetForegroundWindow() == g_hwnd ? 33 : 66, QS_ALLINPUT);
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg); DispatchMessageW(&msg);

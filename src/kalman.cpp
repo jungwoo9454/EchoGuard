@@ -26,6 +26,7 @@ void KalmanAec::Reset() {
     xPrev_.assign(L_, 0.f);
     tbuf_.assign(N_, 0.f);
     X_.assign(P_, std::vector<cf>(K_));
+    Xn_.assign(P_, std::vector<float>(K_, 0.f));
     e_.assign(L_, 0.f);
     W_.assign(P_, std::vector<cf>(K_));
     Pc_.assign(P_, std::vector<float>(K_, kP0));
@@ -58,7 +59,9 @@ void KalmanAec::Process(const float* ref, const float* mic, float* out) {
     std::memcpy(tbuf_.data() + L_, ref, sizeof(float) * L_);
     std::memcpy(xPrev_.data(), ref, sizeof(float) * L_);
     Fft(tbuf_.data(), X_[head_].data());
+    for (int k = 0; k < K_; ++k) Xn_[head_][k] = std::norm(X_[head_][k]);
     auto Xp = [&](int p) -> std::vector<cf>& { return X_[(head_ + p) % P_]; };
+    auto Xnp = [&](int p) -> const std::vector<float>& { return Xn_[(head_ + p) % P_]; };
 
     // 2) 에코 추정 y = Σ W_p X_p, 오차 e = d - y
     std::fill(Y_.begin(), Y_.end(), cf());
@@ -89,19 +92,19 @@ void KalmanAec::Process(const float* ref, const float* mic, float* out) {
     std::vector<float>& R = rbuf_;
     R.assign(K_, 0.f);
     for (int p = 0; p < P_; ++p) {
-        const auto& X = Xp(p); const auto& Pc = Pc_[p];
-        for (int k = 0; k < K_; ++k) R[k] += Pc[k] * std::norm(X[k]);
+        const auto& Xn = Xnp(p); const auto& Pc = Pc_[p];
+        for (int k = 0; k < K_; ++k) R[k] += Pc[k] * Xn[k];
     }
     for (int k = 0; k < K_; ++k) R[k] += noiseScale_ * phiSS_[k] + 1e-10f;
 
     // 5) 상태(필터)·공분산 갱신 — 기울기 제약(앞 L 탭만 유지)
     const float A = aState_;
     for (int p = 0; p < P_; ++p) {
-        const auto& X = Xp(p); auto& W = W_[p]; auto& Pc = Pc_[p];
+        const auto& X = Xp(p); const auto& Xn = Xnp(p); auto& W = W_[p]; auto& Pc = Pc_[p];
         for (int k = 0; k < K_; ++k) {
             float mu = Pc[k] / R[k];
             G_[k] = mu * std::conj(X[k]) * E_[k];
-            Pc[k] = a2_ * (1.f - 0.5f * mu * std::norm(X[k])) * Pc[k] + (1.f - a2_) * std::norm(W[k]);
+            Pc[k] = a2_ * (1.f - 0.5f * mu * Xn[k]) * Pc[k] + (1.f - a2_) * std::norm(W[k]);
         }
         Ifft(G_.data(), tbuf_.data());
         std::fill(tbuf_.begin() + L_, tbuf_.end(), 0.f);

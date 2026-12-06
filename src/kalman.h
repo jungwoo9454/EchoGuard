@@ -35,6 +35,7 @@ private:
     float *tin_ = nullptr, *tout_ = nullptr, *work_ = nullptr;
     std::vector<float> xPrev_, tbuf_;
     std::vector<std::vector<cf>> X_, W_;      // [p][k] 참조 스펙트럼 이력, 필터
+    std::vector<std::vector<float>> Xn_;      // [p][k] |X|² (블록마다 한 번만 계산해 재사용)
     std::vector<std::vector<float>> Pc_;      // [p][k] 상태 오차 공분산
     std::vector<float> phiSS_;                // 관측 잡음(근단 음성+잡음) PSD
     std::vector<cf> Y_, E_, G_;
