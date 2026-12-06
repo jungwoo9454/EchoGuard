@@ -1,0 +1,77 @@
+# EchoGuard — 스피커 소리가 마이크로 새는 것 제거 (Wave Link 없이)
+
+이어폰 없이 스피커로 Discord·Zoom 을 할 때, 스피커 소리(상대방 목소리·음악·유튜브·게임)가 마이크로 들어가는 것을 **에코 캔슬링(WebRTC AEC3)** 으로 지웁니다.
+Noise Gate 와 달리 **내가 말하는 동안에도** 스피커 소리만 빼냅니다.
+
+```
+Wave:XLR 마이크 ──────────────┐
+                              ▼
+스피커 출력(루프백, 모든 앱) → AEC3 + 노이즈 제거 → CABLE Input ─→ Discord/Zoom 마이크 = "CABLE Output"
+```
+
+## 1. 처음 한 번: VB-CABLE 설치 (가상 마이크)
+
+1. `third_party\vbcable\pack\VBCABLE_Setup_x64.exe` 를 **우클릭 → 관리자 권한으로 실행** → *Install Driver*
+   (공식 배포본, VB-Audio 서명 확인됨. 원본: https://vb-audio.com/Cable/)
+2. 재부팅
+3. 설치 후 **Windows 기본 출력 장치가 "CABLE Input" 으로 바뀌어 있으면 스피커(Realtek)로 되돌리세요.**
+   (EchoGuard 가 이 경우를 감지해 알려줍니다)
+
+## 2. 실행
+
+- `start.bat` 더블클릭 → 상태 줄이 보이면 동작 중 (`Ctrl+C` 로 종료)
+- Discord: 설정 → 음성 및 비디오 → **입력 장치 = CABLE Output (VB-Audio Virtual Cable)**
+  - Discord 의 *에코 제거* 는 끄는 것을 권장 (이중 처리 방지). 노이즈 감소(Krisp)는 취향.
+  - 출력 장치는 실제 스피커 (기본값 그대로)
+- Zoom: 오디오 → **마이크 = CABLE Output**
+- Wave Link 는 꺼도 됩니다. 마이크는 Wave:XLR 하드웨어 입력(`Mic In (2- Elgato Wave:XLR)`)을 직접 씁니다.
+
+윈도우 시작 시 자동 실행: `Win+R` → `shell:startup` → `start.bat` 바로가기를 넣기.
+
+## 3. 전/후 비교 테스트
+
+`test.bat` (또는 `build\EchoGuard.exe test`) — 약 35초:
+
+| 단계 | 할 일 | 측정 |
+|---|---|---|
+| Q (3초) | 조용히 | 주변 소음 |
+| A (12초) | 말하지 않기, 테스트 소리 재생 | **스피커 소리 제거량(dB)** |
+| B (8초) | 말하기, 스피커 무음 | **목소리 보존(dB)** |
+| C (12초) | 말하기 + 스피커 재생 | 동시 대화 — 들어보며 확인 |
+
+결과: `test_results\<날짜>\`
+- `0_before_then_after.wav` — 처리 전 전체 → 1초 무음 → 처리 후 전체 (바로 들어보기용)
+- `1_before_mic_raw.wav`, `2_after_processed.wav`, `3_speaker_reference.wav`, `report.txt`
+
+옵션: `test.bat --play 내파일.wav` (48kHz WAV 를 테스트 소리로 사용), `test.bat --no-play` (직접 유튜브 등을 틀며 측정. B 단계에서는 멈추기)
+
+기타 명령:
+- `EchoGuard.exe list` — 장치 이름 확인
+- `EchoGuard.exe selftest` — 장치 없이 합성 신호로 AEC 검증
+- `EchoGuard.exe offline mic.wav ref.wav out.wav` — 테스트 녹음을 다른 설정으로 재처리 (예: `--aec_strength=max --noise_suppression=high`)
+
+## 4. 설정 (`EchoGuard.ini`, 수정 후 EchoGuard 재시작)
+
+| 항목 | 기본 | 설명 |
+|---|---|---|
+| `mic` | `Wave:XLR` | 마이크 이름 일부 |
+| `ref` | (비움) | 실제 스피커. 비우면 Windows 기본 출력 장치를 따라감(바뀌면 자동 재연결) |
+| `out` | `CABLE Input` | 가상 케이블 |
+| `aec_strength` | `normal` | `strong`/`max` 는 말하는 중 잔여 에코를 더 누름 (목소리가 조금 깎일 수 있음) |
+| `noise_suppression` | `moderate` | `off/low/moderate/high/veryhigh` |
+| `mic_gain_db`, `out_gain_db` | 0 | 게인 |
+| `ref_advance_ms` | 0 | 테스트 보고서가 권할 때만 |
+
+## 알아둘 점
+
+- 지연: 마이크 경로에 약 40~60ms 추가 (보이스챗에서는 체감 어려움)
+- 스피커를 **너무 크게** 틀어 찌그러지면 잔향이 조금 남을 수 있음 → 볼륨을 조금 낮추거나 `aec_strength=strong`
+- 참조 신호는 "스피커 장치로 나가는 모든 소리"입니다. Discord 출력도 같은 스피커여야 합니다.
+- 마이크와 가상 케이블의 클럭 차이는 미세 리샘플링(±0.2% 이내)으로 흡수 — 주기적으로 10ms 씩 잘리는 끊김이 없습니다.
+
+## 빌드
+
+`pwsh -File build.ps1` — WebRTC AudioProcessing v2.1 (freedesktop) 을 MSVC 로 정적 빌드 후 `build\EchoGuard.exe` 생성.
+필요: Visual Studio C++ 도구, git, Python(meson 자동 설치), ninja.
+
+소스: `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/main.cpp` (명령·테스트·분석), `src/wav.cpp` (WAV, 테스트 신호).

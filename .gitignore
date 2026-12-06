@@ -1,0 +1,16 @@
+# 빌드 산출물
+build/
+*.obj
+*.exe
+*.lib
+*.exp
+*.pdb
+
+# 외부 라이브러리 (build.ps1 이 내려받아 빌드) / VB-CABLE 설치 파일
+third_party/
+
+# 테스트 녹음 (개인 음성 포함)
+test_results/
+
+# 개인 설정 (EchoGuard.ini.example 을 복사해 사용)
+EchoGuard.ini

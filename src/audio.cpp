@@ -1,0 +1,491 @@
+// WASAPI 장치 처리 + 실시간 에코 제거 파이프라인
+#include "audio.h"
+#include <windows.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <avrt.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cwctype>
+#include <cstring>
+
+using Microsoft::WRL::ComPtr;
+
+namespace {
+
+std::wstring Lower(std::wstring s) {
+    for (auto& c : s) c = (wchar_t)std::towlower(c);
+    return s;
+}
+
+std::wstring FriendlyName(IMMDevice* d) {
+    ComPtr<IPropertyStore> ps;
+    std::wstring r;
+    if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps))) {
+        PROPVARIANT v; PropVariantInit(&v);
+        if (SUCCEEDED(ps->GetValue(PKEY_Device_FriendlyName, &v)) && v.vt == VT_LPWSTR) r = v.pwszVal;
+        PropVariantClear(&v);
+    }
+    return r;
+}
+std::wstring IdOf(IMMDevice* d) {
+    LPWSTR id = nullptr; std::wstring r;
+    if (SUCCEEDED(d->GetId(&id))) { r = id; CoTaskMemFree(id); }
+    return r;
+}
+
+ComPtr<IMMDeviceEnumerator> Enumerator() {
+    ComPtr<IMMDeviceEnumerator> en;
+    CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
+    return en;
+}
+
+// 이름 일부로 장치 찾기. 비어 있으면 기본 장치.
+ComPtr<IMMDevice> FindDevice(EDataFlow flow, const std::wstring& sub, std::wstring& name, std::string& err) {
+    auto en = Enumerator();
+    ComPtr<IMMDevice> dev;
+    if (!en) { err = "MMDeviceEnumerator 생성 실패"; return nullptr; }
+    if (sub.empty()) {
+        if (FAILED(en->GetDefaultAudioEndpoint(flow, eConsole, &dev))) { err = "기본 장치가 없습니다"; return nullptr; }
+        name = FriendlyName(dev.Get());
+        return dev;
+    }
+    ComPtr<IMMDeviceCollection> col;
+    en->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &col);
+    UINT n = 0; if (col) col->GetCount(&n);
+    std::wstring want = Lower(sub);
+    for (UINT i = 0; i < n; ++i) {
+        ComPtr<IMMDevice> d; col->Item(i, &d);
+        std::wstring nm = FriendlyName(d.Get());
+        if (Lower(nm).find(want) != std::wstring::npos) { name = nm; return d; }
+    }
+    err = "장치를 찾을 수 없음: \"" + Utf8(sub) + "\" (EchoGuard.exe list 로 이름을 확인하세요)";
+    return nullptr;
+}
+
+enum Mode { kCapture, kLoopback, kRender };
+
+struct WStream {
+    ComPtr<IAudioClient> client;
+    ComPtr<IAudioCaptureClient> cap;
+    ComPtr<IAudioRenderClient> ren;
+    HANDLE ev = nullptr;
+    int ch = 0;
+    UINT32 bufFrames = 0;
+    ~WStream() { if (client) client->Stop(); if (ev) CloseHandle(ev); }
+};
+
+// 공유 모드, 48kHz float 로 연다 (장치 포맷이 다르면 Windows 가 변환: AUTOCONVERTPCM)
+HRESULT OpenStream(IMMDevice* dev, Mode mode, int wantCh, int ms, bool event, bool raw, WStream& s, std::string& err) {
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        bool useRaw = raw && attempt == 0;
+        s.client.Reset();
+        HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)s.client.GetAddressOf());
+        if (FAILED(hr)) { err = "IAudioClient 활성화 실패"; return hr; }
+        if (useRaw) {
+            ComPtr<IAudioClient2> c2;
+            if (SUCCEEDED(s.client.As(&c2))) {
+                AudioClientProperties p{}; p.cbSize = sizeof(p);
+                p.eCategory = AudioCategory_Other;
+                p.Options = AUDCLNT_STREAMOPTIONS_RAW;
+                c2->SetClientProperties(&p);  // 지원 안 하면 무시
+            }
+        }
+        WAVEFORMATEX* mix = nullptr;
+        if (FAILED(hr = s.client->GetMixFormat(&mix))) { err = "GetMixFormat 실패"; return hr; }
+        int ch = wantCh ? wantCh : mix->nChannels;
+        DWORD mask = 0;
+        if (ch == 1) mask = SPEAKER_FRONT_CENTER;
+        else if (ch == 2) mask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+        else if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE) mask = ((WAVEFORMATEXTENSIBLE*)mix)->dwChannelMask;
+        CoTaskMemFree(mix);
+
+        WAVEFORMATEXTENSIBLE f{};
+        f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+        f.Format.nChannels = (WORD)ch;
+        f.Format.nSamplesPerSec = kRate;
+        f.Format.wBitsPerSample = 32;
+        f.Format.nBlockAlign = (WORD)(4 * ch);
+        f.Format.nAvgBytesPerSec = kRate * 4 * ch;
+        f.Format.cbSize = 22;
+        f.Samples.wValidBitsPerSample = 32;
+        f.dwChannelMask = mask;
+        f.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+
+        DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if (mode == kLoopback) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+        if (event) flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+        hr = s.client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, REFERENCE_TIME(ms) * 10000, 0, &f.Format, nullptr);
+        if (FAILED(hr)) {
+            if (useRaw) continue;  // RAW 없이 재시도
+            char b[96]; sprintf_s(b, "IAudioClient::Initialize 실패 (0x%08lX)", (unsigned long)hr);
+            err = b; return hr;
+        }
+        s.ch = ch;
+        s.client->GetBufferSize(&s.bufFrames);
+        if (event) {
+            s.ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+            s.client->SetEventHandle(s.ev);
+        }
+        if (mode == kRender) hr = s.client->GetService(IID_PPV_ARGS(&s.ren));
+        else hr = s.client->GetService(IID_PPV_ARGS(&s.cap));
+        if (FAILED(hr)) { err = "GetService 실패"; return hr; }
+        return S_OK;
+    }
+    return E_FAIL;
+}
+
+int64_t NowQpc100ns() {
+    static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
+    LARGE_INTEGER c; QueryPerformanceCounter(&c);
+    return int64_t(double(c.QuadPart) * 1e7 / double(freq.QuadPart));
+}
+inline int64_t QpcToIdx(int64_t q) { return q * 6 / 1250; }  // 100ns 단위 → 48kHz 샘플 번호
+
+constexpr int64_t kTol = 96;  // 2ms 이내 타임스탬프 흔들림은 연속으로 간주
+
+// 스피커 루프백을 QPC 시간축(48k 샘플 번호)에 기록. 소리가 없던 구간은 0.
+class RefTimeline {
+public:
+    static constexpr int64_t N = kRate * 2;  // 2초
+    RefTimeline() : L_(N, 0.f), R_(N, 0.f) {}
+    void Write(int64_t idx, const float* d, int frames, int ch, bool silent, bool disc, bool tsValid) {
+        int64_t start = writeEnd_;
+        if (!any_ || (tsValid && (disc || std::llabs(idx - writeEnd_) > kTol))) start = any_ || tsValid ? idx : 0;
+        if (!any_) { std::fill(L_.begin(), L_.end(), 0.f); std::fill(R_.begin(), R_.end(), 0.f); }
+        else if (start > writeEnd_) {  // 공백 = 무음
+            int64_t gap = std::min<int64_t>(start - writeEnd_, N);
+            for (int64_t k = start - gap; k < start; ++k) { L_[Mod(k)] = 0; R_[Mod(k)] = 0; }
+        }
+        for (int i = 0; i < frames; ++i) {
+            float l = 0, r = 0;
+            if (!silent) {
+                l = d[i * ch];
+                r = ch > 1 ? d[i * ch + 1] : l;
+            }
+            L_[Mod(start + i)] = l; R_[Mod(start + i)] = r;
+        }
+        writeEnd_ = start + frames;
+        any_ = true;
+    }
+    void Read(int64_t idx, int n, float* l, float* r) const {
+        for (int i = 0; i < n; ++i) {
+            int64_t k = idx + i;
+            if (!any_ || k >= writeEnd_ || k < writeEnd_ - N) { l[i] = r[i] = 0; }
+            else { l[i] = L_[Mod(k)]; r[i] = R_[Mod(k)]; }
+        }
+    }
+private:
+    static size_t Mod(int64_t k) { int64_t m = k % N; return size_t(m < 0 ? m + N : m); }
+    std::vector<float> L_, R_;
+    int64_t writeEnd_ = 0;
+    bool any_ = false;
+};
+
+// 마이크 FIFO (첫 샘플의 QPC 시간 추적)
+class MicFifo {
+public:
+    void Push(const float* d, int frames, int ch, int64_t idx, bool tsValid, bool disc, bool silent, float gain) {
+        if (tsValid && (!started_ || disc || std::llabs(idx - next_) > kTol)) next_ = idx;
+        started_ = true;
+        for (int i = 0; i < frames; ++i) {
+            float s = 0;
+            if (!silent) { for (int c = 0; c < ch; ++c) s += d[i * ch + c]; s /= ch; }
+            v_.push_back(s * gain);
+        }
+        next_ += frames;
+    }
+    size_t Size() const { return v_.size() - h_; }
+    int64_t StartIdx() const { return next_ - (int64_t)Size(); }
+    const float* Data() const { return v_.data() + h_; }
+    void Pop(size_t n) { h_ += n; if (h_ > 48000) { v_.erase(v_.begin(), v_.begin() + h_); h_ = 0; } }
+private:
+    std::vector<float> v_;
+    size_t h_ = 0;
+    int64_t next_ = 0;
+    bool started_ = false;
+};
+
+// 출력 FIFO + 클럭 차이를 흡수하는 미세 가변 리샘플러 (±0.2% 이내, 귀로 구분 불가)
+class OutStage {
+public:
+    explicit OutStage(int targetMs) : target_(targetMs * kRate / 1000.0), level_(target_) {}
+    void Push(const float* d, int n) { v_.insert(v_.end(), d, d + n); }
+    double Level() const { return double(v_.size() - h_) - pos_; }
+    // M 개 출력 생성. 반환: 언더런 발생 여부
+    bool Produce(float* out, int M) {
+        double lv = Level();
+        if (!primed_) {
+            if (lv >= target_) primed_ = true;
+            else { std::fill(out, out + M, 0.f); return false; }
+        }
+        if (lv > target_ + kRate * 0.15) {  // 너무 밀림(150ms 초과) → 즉시 따라잡기
+            size_t drop = size_t(lv - target_);
+            h_ += drop; lv = Level();
+        }
+        level_ += 0.02 * (lv - level_);
+        double adj = 0.004 * (level_ - target_) / target_;
+        adj = std::clamp(adj, -0.002, 0.002);
+        double step = 1.0 + adj;
+        bool under = false;
+        for (int m = 0; m < M; ++m) {
+            size_t i = size_t(pos_);
+            double t = pos_ - double(i);
+            if (h_ + i + 2 >= v_.size()) {  // 데이터 부족
+                std::fill(out + m, out + M, 0.f);
+                primed_ = false; under = true;
+                break;
+            }
+            const float* x = v_.data() + h_;
+            float xm1 = i > 0 ? x[i - 1] : (h_ > 0 ? v_[h_ - 1] : x[i]);
+            float x0 = x[i], x1 = x[i + 1], x2 = x[i + 2];
+            // 4점 Hermite 보간
+            double c1 = 0.5 * (x1 - xm1), c2 = xm1 - 2.5 * x0 + 2 * x1 - 0.5 * x2, c3 = 0.5 * (x2 - xm1) + 1.5 * (x0 - x1);
+            out[m] = float(((c3 * t + c2) * t + c1) * t + x0);
+            pos_ += step;
+        }
+        size_t adv = size_t(pos_);
+        if (adv > 1) { adv -= 1; h_ += adv; pos_ -= double(adv); }
+        if (h_ > 96000) { v_.erase(v_.begin(), v_.begin() + (h_ - 1)); h_ = 1; }
+        return under;
+    }
+private:
+    std::vector<float> v_;
+    size_t h_ = 0;
+    double pos_ = 0;
+    double target_, level_;
+    bool primed_ = false;
+};
+
+struct ComInit {
+    ComInit() { CoInitializeEx(nullptr, COINIT_MULTITHREADED); }
+    ~ComInit() { CoUninitialize(); }
+};
+
+inline bool DeviceLost(HRESULT hr) { return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING; }
+
+}  // namespace
+
+// ======================================================================
+std::vector<DeviceInfo> ListDevices(int flow) {
+    ComInit com;
+    std::vector<DeviceInfo> r;
+    auto en = Enumerator();
+    if (!en) return r;
+    EDataFlow f = flow == 0 ? eRender : eCapture;
+    std::wstring defId;
+    ComPtr<IMMDevice> def;
+    if (SUCCEEDED(en->GetDefaultAudioEndpoint(f, eConsole, &def))) defId = IdOf(def.Get());
+    ComPtr<IMMDeviceCollection> col;
+    en->EnumAudioEndpoints(f, DEVICE_STATE_ACTIVE, &col);
+    UINT n = 0; if (col) col->GetCount(&n);
+    for (UINT i = 0; i < n; ++i) {
+        ComPtr<IMMDevice> d; col->Item(i, &d);
+        DeviceInfo di{FriendlyName(d.Get()), IdOf(d.Get())};
+        di.isDefault = di.id == defId;
+        r.push_back(di);
+    }
+    return r;
+}
+
+std::wstring DefaultRenderId() {
+    ComInit com;
+    auto en = Enumerator();
+    ComPtr<IMMDevice> d;
+    if (!en || FAILED(en->GetDefaultAudioEndpoint(eRender, eConsole, &d))) return {};
+    return IdOf(d.Get());
+}
+
+int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recording* rec,
+              bool needOutput, std::string& err, std::wstring* refIdOut) {
+    ComInit com;
+    std::wstring micName, refName, outName;
+    auto micDev = FindDevice(eCapture, s.mic, micName, err);
+    if (!micDev) return 2;
+    auto refDev = FindDevice(eRender, s.ref, refName, err);
+    if (!refDev) return 2;
+    ComPtr<IMMDevice> outDev;
+    if (needOutput) {
+        outDev = FindDevice(eRender, s.out, outName, err);
+        if (!outDev) {
+            err += "\n  → VB-CABLE 이 설치되어 있는지 확인하세요 (README.md 참고)";
+            return 2;
+        }
+        if (IdOf(outDev.Get()) == IdOf(refDev.Get())) {
+            err = "스피커(참조) 장치와 출력 장치가 같습니다: " + Utf8(outName) +
+                  "\n  → Windows 기본 출력 장치를 실제 스피커로 바꾸거나, EchoGuard.ini 의 ref= 에 스피커 이름을 적으세요.";
+            return 2;
+        }
+    }
+    if (Lower(micName).find(L"cable output") != std::wstring::npos) {
+        err = "마이크로 CABLE Output 이 선택되었습니다(자기 출력을 다시 듣는 루프). EchoGuard.ini 의 mic= 을 실제 마이크로 설정하세요.";
+        return 2;
+    }
+    if (refIdOut) *refIdOut = IdOf(refDev.Get());
+
+    printf("  마이크  : %s\n  스피커  : %s (루프백 참조)\n", Utf8(micName).c_str(), Utf8(refName).c_str());
+    if (needOutput) printf("  출력    : %s  → Discord/Zoom 마이크를 \"CABLE Output\" 으로\n", Utf8(outName).c_str());
+
+    WStream mic, loop, out;
+    HRESULT hr;
+    if (FAILED(hr = OpenStream(micDev.Get(), kCapture, 0, 20, true, s.micRaw, mic, err))) { err = "마이크: " + err; return DeviceLost(hr) ? 1 : 2; }
+    if (FAILED(hr = OpenStream(refDev.Get(), kLoopback, 0, 200, false, false, loop, err))) { err = "스피커 루프백: " + err; return DeviceLost(hr) ? 1 : 2; }
+    if (needOutput && FAILED(hr = OpenStream(outDev.Get(), kRender, 0, 100, false, false, out, err))) { err = "출력: " + err; return DeviceLost(hr) ? 1 : 2; }
+
+    Aec aec;
+    if (!aec.Init(s, err)) return 2;
+
+    RefTimeline ref;
+    MicFifo micFifo;
+    OutStage outStage(s.outLatencyMs);
+    const float micGain = std::pow(10.f, s.micGainDb / 20.f);
+    const float outGain = std::pow(10.f, s.outGainDb / 20.f);
+    const int64_t waitSamples = int64_t(s.refWaitMs) * kRate / 1000;
+    const int64_t advance = int64_t(s.refAdvanceMs) * kRate / 1000;
+    const UINT32 padTarget = UINT32(s.renderPadMs * kRate / 1000);
+
+    DWORD taskIdx = 0;
+    HANDLE task = AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIdx);
+
+    loop.client->Start();
+    mic.client->Start();
+    if (needOutput) out.client->Start();
+
+    std::vector<float> L(kFrame), R(kFrame), M(kFrame), tmp;
+    float mMic = -120, mRef = -120, mOut = -120;
+    int64_t frameCount = 0;
+    int rc = 0;
+
+    auto drainCapture = [&](WStream& st, bool isLoop) -> HRESULT {
+        for (;;) {
+            UINT32 next = 0;
+            HRESULT h = st.cap->GetNextPacketSize(&next);
+            if (FAILED(h)) return h;
+            if (!next) return S_OK;
+            BYTE* data; UINT32 frames; DWORD flags; UINT64 devPos, qpc;
+            h = st.cap->GetBuffer(&data, &frames, &flags, &devPos, &qpc);
+            if (FAILED(h)) return h;
+            bool silent = flags & AUDCLNT_BUFFERFLAGS_SILENT;
+            bool disc = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY;
+            bool tsValid = !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) && qpc != 0;
+            int64_t idx = QpcToIdx(int64_t(qpc));
+            if (isLoop) ref.Write(idx, (const float*)data, (int)frames, st.ch, silent, disc, tsValid);
+            else micFifo.Push((const float*)data, (int)frames, st.ch, idx, tsValid, disc, silent, micGain);
+            st.cap->ReleaseBuffer(frames);
+        }
+    };
+
+    while (!stop.load()) {
+        WaitForSingleObject(mic.ev, 5);
+        if (FAILED(hr = drainCapture(loop, true)) || FAILED(hr = drainCapture(mic, false))) {
+            err = DeviceLost(hr) ? "오디오 장치가 분리/변경됨" : "캡처 오류";
+            rc = 1; break;
+        }
+        int64_t now = QpcToIdx(NowQpc100ns());
+        // 10ms 단위 처리: 해당 시간대의 스피커 데이터가 도착할 시간(refWait)을 준 뒤 처리
+        while (micFifo.Size() >= (size_t)kFrame) {
+            int64_t T = micFifo.StartIdx();
+            if (now < T + kFrame + waitSamples) break;
+            ref.Read(T + advance, kFrame, L.data(), R.data());
+            std::memcpy(M.data(), micFifo.Data(), kFrame * sizeof(float));
+            micFifo.Pop(kFrame);
+
+            if (rec && rec->enabled) {
+                rec->mic.insert(rec->mic.end(), M.begin(), M.end());
+                rec->refL.insert(rec->refL.end(), L.begin(), L.end());
+                rec->refR.insert(rec->refR.end(), R.begin(), R.end());
+            }
+            float refDb = DbOf(0.5 * (Rms(L.data(), kFrame) + Rms(R.data(), kFrame)));
+            float micDb = DbOf(Rms(M.data(), kFrame));
+
+            aec.ProcessRender(L.data(), R.data());
+            aec.ProcessCapture(M.data());
+            if (outGain != 1.f) for (auto& v : M) v *= outGain;
+
+            if (rec && rec->enabled) rec->proc.insert(rec->proc.end(), M.begin(), M.end());
+            if (needOutput) outStage.Push(M.data(), kFrame);
+
+            float outDb = DbOf(Rms(M.data(), kFrame));
+            auto smooth = [](float& m, float v) { m = v > m ? v : m - 1.5f; };
+            smooth(mMic, micDb); smooth(mRef, refDb); smooth(mOut, outDb);
+            ++frameCount;
+            if (meter) {
+                meter->mic = mMic; meter->ref = mRef; meter->out = mOut;
+                meter->frames = frameCount;
+                if (frameCount % 50 == 0) {
+                    float e; int d; aec.Stats(e, d);
+                    meter->erle = e; meter->delayMs = d;
+                }
+            }
+        }
+        // 가상 케이블로 출력
+        if (needOutput) {
+            UINT32 pad = 0;
+            if (FAILED(hr = out.client->GetCurrentPadding(&pad))) { err = "출력 장치 분리/변경됨"; rc = 1; break; }
+            if (pad < padTarget) {
+                UINT32 want = std::min(padTarget - pad, out.bufFrames - pad);
+                BYTE* d = nullptr;
+                if (SUCCEEDED(out.ren->GetBuffer(want, &d))) {
+                    tmp.resize(want);
+                    if (outStage.Produce(tmp.data(), (int)want) && meter) meter->underruns++;
+                    float* f = (float*)d;
+                    for (UINT32 i = 0; i < want; ++i)
+                        for (int c = 0; c < out.ch; ++c) f[i * out.ch + c] = tmp[i];
+                    out.ren->ReleaseBuffer(want, 0);
+                }
+            }
+            if (meter) meter->outBufMs = int((outStage.Level() + pad) * 1000 / kRate);
+        }
+    }
+    if (task) AvRevertMmThreadCharacteristics(task);
+    return rc;
+}
+
+// ======================================================================
+// 테스트 재생기
+unsigned long __stdcall PlayerThread(void* p) { ((Player*)p)->Loop(); return 0; }
+
+bool Player::Start(const std::wstring& device, const std::vector<float>& stereo, std::string& err) {
+    dev_ = device; sig_ = stereo; quit_ = false; state_ = 0;
+    thread_ = CreateThread(nullptr, 0, PlayerThread, this, 0, nullptr);
+    while (state_ == 0) Sleep(5);
+    if (state_ < 0) { err = err_; WaitForSingleObject(thread_, INFINITE); CloseHandle(thread_); thread_ = nullptr; return false; }
+    return true;
+}
+void Player::Stop() {
+    if (!thread_) return;
+    quit_ = true;
+    WaitForSingleObject(thread_, INFINITE);
+    CloseHandle(thread_); thread_ = nullptr;
+}
+void Player::Loop() {
+    ComInit com;
+    std::wstring name;
+    auto dev = FindDevice(eRender, dev_, name, err_);
+    WStream st;
+    if (!dev || FAILED(OpenStream(dev.Get(), kRender, 2, 100, false, false, st, err_))) { state_ = -1; return; }
+    st.client->Start();
+    state_ = 1;
+    size_t pos = 0, frames = sig_.size() / 2;
+    const UINT32 target = kRate * 40 / 1000;
+    while (!quit_) {
+        UINT32 pad = 0;
+        if (FAILED(st.client->GetCurrentPadding(&pad))) break;
+        if (pad < target) {
+            UINT32 want = target - pad;
+            BYTE* d;
+            if (SUCCEEDED(st.ren->GetBuffer(want, &d))) {
+                float* f = (float*)d;
+                bool on = play.load();
+                for (UINT32 i = 0; i < want; ++i) {
+                    float l = 0, r = 0;
+                    if (on && frames) { l = sig_[pos * 2]; r = sig_[pos * 2 + 1]; pos = (pos + 1) % frames; }
+                    f[i * 2] = l; f[i * 2 + 1] = r;
+                }
+                st.ren->ReleaseBuffer(want, 0);
+            }
+        }
+        Sleep(5);
+    }
+}

@@ -1,0 +1,31 @@
+; EchoGuard 설정 — 장치 이름은 일부만 적어도 됨 (EchoGuard.exe list 로 확인)
+
+; 내 마이크
+mic=Wave:XLR
+; 실제로 소리가 나오는 스피커 장치. 비워두면 Windows 기본 출력 장치를 따라감
+ref=
+; 처리된 소리를 보낼 가상 케이블 (Discord/Zoom 에서는 "CABLE Output" 을 마이크로 선택)
+out=CABLE Input
+
+; 에코 제거 (스피커 소리 제거)
+echo_cancel=1
+; 말하는 중 잔여 에코 억제 강도: normal / strong / max  (강할수록 목소리가 조금씩 깎일 수 있음)
+aec_strength=normal
+; 노이즈 제거: off / low / moderate / high / veryhigh
+noise_suppression=moderate
+high_pass=1
+agc=0
+
+; 게인 (dB)
+mic_gain_db=0
+out_gain_db=0
+
+; ---- 고급 (보통 그대로) ----
+; 스피커 루프백 데이터를 기다리는 시간
+ref_wait_ms=20
+; 테스트에서 "ref_advance_ms" 를 권하면 그 값을 넣기
+ref_advance_ms=0
+out_latency_ms=15
+render_pad_ms=20
+; 마이크를 RAW 모드로 열어 Windows 효과(Voice Clarity 등)와 중복 처리 방지
+mic_raw=1
