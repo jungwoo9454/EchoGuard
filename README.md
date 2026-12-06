@@ -46,6 +46,8 @@ GUI 의 **테스트** 탭 → '테스트 시작' (또는 콘솔: `test.bat` = `b
 결과: `test_results\<날짜>\`
 - `0_before_then_after.wav` — 처리 전 전체 → 1초 무음 → 처리 후 전체 (바로 들어보기용)
 - `1_before_mic_raw.wav`, `2_after_processed.wav`, `3_speaker_reference.wav`, `report.txt`
+- 결과는 지우기 전까지 남음 (한 번에 약 20MB). GUI 테스트 탭의 "저장된 테스트 데이터" 에서 용량 확인·삭제
+  ('가장 최근 결과도 지우기' 를 켜지 않으면 마지막 결과는 남김. EchoGuard 가 만든 날짜·selftest 폴더만 지움)
 
 옵션: `test.bat --play 내파일.wav` (48kHz WAV 를 테스트 소리로 사용), `test.bat --no-play` (직접 유튜브 등을 틀며 측정. B 단계에서는 멈추기)
 

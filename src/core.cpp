@@ -85,6 +85,75 @@ std::wstring IniPath() {
 
 std::wstring ResultsDir() { return ExeDir() + L"\\..\\test_results"; }
 
+namespace {
+struct DirItem { std::wstring name; DWORD attr; uint64_t size; };
+std::vector<DirItem> ListDir(const std::wstring& dir) {
+    std::vector<DirItem> v;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    if (h == INVALID_HANDLE_VALUE) return v;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        v.push_back({fd.cFileName, fd.dwFileAttributes, (uint64_t(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow});
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return v;
+}
+bool IsDir(DWORD a) { return a & FILE_ATTRIBUTE_DIRECTORY; }
+bool IsLink(DWORD a) { return a & FILE_ATTRIBUTE_REPARSE_POINT; }  // 정션·심볼릭 링크
+uint64_t TreeSize(const std::wstring& dir) {
+    uint64_t s = 0;
+    for (auto& e : ListDir(dir)) {
+        if (IsLink(e.attr)) continue;  // 링크는 따라가지 않음
+        s += IsDir(e.attr) ? TreeSize(dir + L"\\" + e.name) : e.size;
+    }
+    return s;
+}
+// 링크는 대상이 아니라 링크 자체만 지움 → test_results 밖의 파일은 건드리지 않음
+bool RemoveTree(const std::wstring& dir) {
+    bool ok = true;
+    for (auto& e : ListDir(dir)) {
+        std::wstring p = dir + L"\\" + e.name;
+        if (e.attr & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.c_str(), e.attr & ~FILE_ATTRIBUTE_READONLY);
+        if (IsDir(e.attr) && !IsLink(e.attr)) ok = RemoveTree(p) && ok;
+        else if (IsDir(e.attr)) ok = RemoveDirectoryW(p.c_str()) && ok;
+        else ok = DeleteFileW(p.c_str()) && ok;
+    }
+    return RemoveDirectoryW(dir.c_str()) && ok;
+}
+bool IsDatedName(const std::wstring& n) {
+    if (n.size() != 15 || n[8] != L'_') return false;
+    for (int i = 0; i < 15; ++i) if (i != 8 && (n[i] < L'0' || n[i] > L'9')) return false;
+    return true;
+}
+bool IsResultName(const std::wstring& n) { return n == L"selftest" || IsDatedName(n); }
+}  // namespace
+
+std::vector<ResultEntry> ListResults() {
+    std::vector<ResultEntry> r;
+    std::wstring root = ResultsDir();
+    for (auto& e : ListDir(root)) {
+        if (!IsDir(e.attr) || !IsResultName(e.name)) continue;  // 사용자가 넣어 둔 다른 파일·폴더는 다루지 않음
+        r.push_back({e.name, IsLink(e.attr) ? 0 : TreeSize(root + L"\\" + e.name), IsDatedName(e.name)});
+    }
+    std::sort(r.begin(), r.end(), [](const ResultEntry& a, const ResultEntry& b) { return a.name < b.name; });
+    return r;
+}
+
+int DeleteResults(const std::vector<std::wstring>& names, int& failed) {
+    int done = 0; failed = 0;
+    std::wstring root = ResultsDir();
+    for (auto& n : names) {
+        if (!IsResultName(n)) continue;  // 경로 문자(.., \) 가 섞인 이름은 형식 검사에서 걸러짐
+        std::wstring p = root + L"\\" + n;
+        DWORD a = GetFileAttributesW(p.c_str());
+        if (a == INVALID_FILE_ATTRIBUTES || !IsDir(a)) continue;
+        bool ok = IsLink(a) ? RemoveDirectoryW(p.c_str()) != 0 : RemoveTree(p);
+        ok ? ++done : ++failed;
+    }
+    return done;
+}
+
 const char* NsName(int ns) {
     static const char* n[] = {"off", "low", "moderate", "high", "veryhigh"};
     return n[std::clamp(ns, -1, 3) + 1];

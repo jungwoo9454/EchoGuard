@@ -489,7 +489,94 @@ void StartTest() {
     });
 }
 
+// ---- 저장된 테스트 결과: 용량 표시·삭제
+struct {
+    std::vector<ResultEntry> list;
+    double scanned = -1e9;      // 마지막으로 폴더를 읽은 시각
+    bool includeNewest = false; // 가장 최근 결과까지 지울지
+    std::string msg;            // 마지막 삭제 결과
+} g_stored;
+
+std::string FormatBytes(uint64_t b) {
+    char s[32];
+    if (b >= (1ull << 30)) sprintf_s(s, "%.2f GB", b / 1073741824.0);
+    else if (b >= (1ull << 20)) sprintf_s(s, "%.1f MB", b / 1048576.0);
+    else sprintf_s(s, "%.0f KB", b / 1024.0);
+    return s;
+}
+
+// "20261207_010021" → "2026-12-07 01:00"
+std::string PrettyResultName(const std::wstring& n) {
+    std::string a = Utf8(n);
+    if (a.size() != 15) return a;
+    return a.substr(0, 4) + "-" + a.substr(4, 2) + "-" + a.substr(6, 2) + " " + a.substr(9, 2) + ":" + a.substr(11, 2);
+}
+
+void DrawStoredResults() {
+    auto& S = g_stored;
+    // 몇 초마다 다시 읽음 (콘솔에서 만든 결과나 탐색기에서 지운 것도 반영)
+    if (ImGui::GetTime() - S.scanned > 5.0) { S.list = ListResults(); S.scanned = ImGui::GetTime(); }
+
+    // 지울 대상: '가장 최근 결과도 지우기' 가 꺼져 있으면 마지막 날짜 폴더는 남김
+    const ResultEntry* newest = nullptr;
+    for (auto& e : S.list) if (e.dated) newest = &e;
+    std::vector<std::wstring> del;
+    uint64_t total = 0, delBytes = 0;
+    for (auto& e : S.list) {
+        total += e.bytes;
+        if (&e == newest && !S.includeNewest) continue;
+        del.push_back(e.name); delBytes += e.bytes;
+    }
+
+    ImGui::SeparatorText("저장된 테스트 데이터");
+    if (S.list.empty()) ImGui::TextColored(kDim, "저장된 결과 없음");
+    else ImGui::Text("%d개 · %s", int(S.list.size()), FormatBytes(total).c_str());
+    ImGui::SameLine();
+    if (ImGui::SmallButton("폴더 열기")) {
+        std::wstring d = ResultsDir();
+        CreateDirectoryW(d.c_str(), nullptr);
+        ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
+    ImGui::Checkbox("가장 최근 결과도 지우기", &S.includeNewest);
+    if (newest) { ImGui::SameLine(); ImGui::TextColored(kDim, "(최근: %s)", PrettyResultName(newest->name).c_str()); }
+
+    ImGui::BeginDisabled(del.empty());
+    std::string label = del.empty() ? std::string("삭제") : "삭제 (" + std::to_string(del.size()) + "개 · " + FormatBytes(delBytes) + ")";
+    if (ImGui::Button((label + "##delresults").c_str())) ImGui::OpenPopup("테스트 데이터 삭제");
+    ImGui::EndDisabled();
+    if (!S.msg.empty()) { ImGui::SameLine(); ImGui::TextColored(kDim, "%s", S.msg.c_str()); }
+
+    if (ImGui::BeginPopupModal("테스트 데이터 삭제", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::Text("테스트 결과 %d개 (%s) 를 지웁니다.", int(del.size()), FormatBytes(delBytes).c_str());
+        if (newest && !S.includeNewest) ImGui::TextColored(kOk, "가장 최근 결과(%s)는 남깁니다.", PrettyResultName(newest->name).c_str());
+        else ImGui::TextColored(kWarn, "가장 최근 결과까지 모두 지웁니다.");
+        ImGui::TextColored(kDim, "휴지통을 거치지 않으며 되돌릴 수 없습니다.");
+        ImGui::Spacing();
+        ImGui::PushStyleColor(ImGuiCol_Button, Hex(0xB91C1C));
+        if (ImGui::Button("삭제", ImVec2(ImGui::GetFontSize() * 6, 0))) {
+            int failed = 0, done = DeleteResults(del, failed);
+            S.msg = std::to_string(done) + "개 삭제됨";
+            if (failed) S.msg += ", " + std::to_string(failed) + "개는 사용 중이라 일부 남음";
+            S.scanned = -1e9;
+            // 화면에 띄운 결과의 폴더가 지워졌으면 결과 표시도 지움
+            std::lock_guard<std::mutex> l(g_test.mu);
+            if (!g_test.dir.empty() && GetFileAttributesW(g_test.dir.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                g_test.report.clear(); g_test.dir.clear();
+            }
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::Button("취소", ImVec2(ImGui::GetFontSize() * 6, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
 void DrawTest() {
+    static bool wasRunning = false;  // 테스트가 끝나면 저장 목록을 바로 다시 읽음
+    if (wasRunning && !g_test.running) g_stored.scanned = -1e9;
+    wasRunning = g_test.running;
     if (!g_test.running) {
         ImGui::TextWrapped("약 35초 동안 처리 전/후를 녹음해 에코 제거량과 목소리 보존을 측정합니다. "
                            "스피커 볼륨은 평소 크기로, 마이크는 평소 위치에 두세요. "
@@ -498,6 +585,7 @@ void DrawTest() {
         ImGui::PushStyleColor(ImGuiCol_Button, Hex(0x2563EB));
         if (ImGui::Button("테스트 시작", ImVec2(ImGui::GetFontSize() * 10, ImGui::GetFrameHeight() * 1.3f))) StartTest();
         ImGui::PopStyleColor();
+        DrawStoredResults();
     } else {
         int p = g_test.phase;
         if (p < 0) ImGui::Text("준비 중...");

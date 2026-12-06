@@ -9,6 +9,11 @@ std::wstring ExePath();                         // 실행 파일 전체 경로 (
 std::wstring ExeDir();
 std::wstring IniPath();                         // 읽고 쓸 ini 경로 (exe 옆 → 상위 폴더 순)
 std::wstring ResultsDir();                      // test_results 폴더
+// test_results 안의 결과 폴더 (EchoGuard 가 만든 YYYYMMDD_HHMMSS / selftest 만). 이름순 = 오래된 것부터
+struct ResultEntry { std::wstring name; uint64_t bytes = 0; bool dated = false; };
+std::vector<ResultEntry> ListResults();
+// 지정한 결과 폴더를 지움. 반환: 지운 폴더 수 (failed: 다른 프로그램이 파일을 쓰고 있는 등으로 못 지운 수)
+int DeleteResults(const std::vector<std::wstring>& names, int& failed);
 int ParseNs(std::string v);
 bool ParseBool(const std::string& v);
 void ApplyKey(Settings& s, const std::string& k, const std::string& v);
