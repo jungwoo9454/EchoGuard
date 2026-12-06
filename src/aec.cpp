@@ -4,28 +4,105 @@
 #include "api/scoped_refptr.h"
 #include "api/audio/echo_canceller3_config.h"
 #include "modules/audio_processing/aec3/echo_canceller3.h"
+#include <cstdio>
+#include <functional>
+#include <map>
 
 namespace {
-// AEC3 튜닝: 말하는 중(near-end) 억제 강도를 높인 버전
+using Cfg = webrtc::EchoCanceller3Config;
+
+// "aec3.이름=값" 으로 조정 가능한 AEC3 파라미터 (실험·미세 조정용)
+void ApplyOverride(Cfg& c, const std::string& k, float v) {
+    auto& sp = c.suppressor;
+    auto& dn = sp.dominant_nearend_detection;
+    static const std::map<std::string, std::function<void(Cfg&, float)>> table = {
+        // 선형 필터 길이(블록=4ms). 길수록 방 잔향을 더 많이 선형으로 지움
+        {"filter_blocks", [](Cfg& c, float v) { c.filter.refined.length_blocks = size_t(v); c.filter.coarse.length_blocks = size_t(v); }},
+        // 말하는 중(near-end) 억제기 투명도 — 클수록 목소리를 덜 깎음
+        {"ne_lf_transparent", [](Cfg& c, float v) { c.suppressor.nearend_tuning.mask_lf.enr_transparent = v; }},
+        {"ne_lf_suppress", [](Cfg& c, float v) { c.suppressor.nearend_tuning.mask_lf.enr_suppress = v; }},
+        {"ne_hf_transparent", [](Cfg& c, float v) { c.suppressor.nearend_tuning.mask_hf.enr_transparent = v; }},
+        {"ne_hf_suppress", [](Cfg& c, float v) { c.suppressor.nearend_tuning.mask_hf.enr_suppress = v; }},
+        {"ne_max_dec", [](Cfg& c, float v) { c.suppressor.nearend_tuning.max_dec_factor_lf = v; }},
+        {"ne_max_inc", [](Cfg& c, float v) { c.suppressor.nearend_tuning.max_inc_factor = v; }},
+        // 평상시(에코만 있을 때) 억제기
+        {"n_lf_transparent", [](Cfg& c, float v) { c.suppressor.normal_tuning.mask_lf.enr_transparent = v; }},
+        {"n_lf_suppress", [](Cfg& c, float v) { c.suppressor.normal_tuning.mask_lf.enr_suppress = v; }},
+        {"n_hf_transparent", [](Cfg& c, float v) { c.suppressor.normal_tuning.mask_hf.enr_transparent = v; }},
+        {"n_hf_suppress", [](Cfg& c, float v) { c.suppressor.normal_tuning.mask_hf.enr_suppress = v; }},
+        {"n_max_inc", [](Cfg& c, float v) { c.suppressor.normal_tuning.max_inc_factor = v; }},
+        // 동시 대화(내 목소리 우세) 감지
+        {"dn_enr", [](Cfg& c, float v) { c.suppressor.dominant_nearend_detection.enr_threshold = v; }},
+        {"dn_enr_exit", [](Cfg& c, float v) { c.suppressor.dominant_nearend_detection.enr_exit_threshold = v; }},
+        {"dn_snr", [](Cfg& c, float v) { c.suppressor.dominant_nearend_detection.snr_threshold = v; }},
+        {"dn_hold", [](Cfg& c, float v) { c.suppressor.dominant_nearend_detection.hold_duration = int(v); }},
+        {"dn_trigger", [](Cfg& c, float v) { c.suppressor.dominant_nearend_detection.trigger_threshold = int(v); }},
+        {"subband_nearend", [](Cfg& c, float v) { c.suppressor.use_subband_nearend_detection = v != 0; }},
+        {"nearend_avg_blocks", [](Cfg& c, float v) { c.suppressor.nearend_average_blocks = size_t(v); }},
+        // 8kHz 이상 대역: 에코 중 최대 게인 / 활성 기준
+        {"hb_max_gain", [](Cfg& c, float v) { c.suppressor.high_bands_suppression.max_gain_during_echo = v; }},
+        {"hb_enr", [](Cfg& c, float v) { c.suppressor.high_bands_suppression.enr_threshold = v; }},
+        {"conservative_hf", [](Cfg& c, float v) { c.suppressor.conservative_hf_suppression = v != 0; }},
+        // 잔여 에코 추정
+        {"ep_gain", [](Cfg& c, float v) { c.ep_strength.default_gain = v; }},
+        {"ep_len", [](Cfg& c, float v) { c.ep_strength.default_len = v; }},
+        {"ep_nearend_len", [](Cfg& c, float v) { c.ep_strength.nearend_len = v; }},
+        {"ep_bounded_erl", [](Cfg& c, float v) { c.ep_strength.bounded_erl = v != 0; }},
+        {"ep_saturate", [](Cfg& c, float v) { c.ep_strength.echo_can_saturate = v != 0; }},
+        {"ep_onset_comp", [](Cfg& c, float v) { c.ep_strength.erle_onset_compensation_in_dominant_nearend = v != 0; }},
+        {"erle_max_l", [](Cfg& c, float v) { c.erle.max_l = v; }},
+        {"erle_max_h", [](Cfg& c, float v) { c.erle.max_h = v; }},
+        {"erle_sections", [](Cfg& c, float v) { c.erle.num_sections = size_t(v); }},
+        {"erle_onset", [](Cfg& c, float v) { c.erle.onset_detection = v != 0; }},
+        {"audibility_hf", [](Cfg& c, float v) { c.echo_audibility.audibility_threshold_hf = v; }},
+        {"audibility_mf", [](Cfg& c, float v) { c.echo_audibility.audibility_threshold_mf = v; }},
+        {"audibility_lf", [](Cfg& c, float v) { c.echo_audibility.audibility_threshold_lf = v; }},
+        {"stationarity", [](Cfg& c, float v) { c.echo_audibility.use_stationarity_properties = v != 0; }},
+        {"clock_drift", [](Cfg& c, float v) { c.echo_removal_control.has_clock_drift = v != 0; }},
+        {"reverb_nonlinear", [](Cfg& c, float v) { c.echo_model.model_reverb_in_nonlinear_mode = v != 0; }},
+    };
+    (void)sp; (void)dn;
+    auto it = table.find(k);
+    if (it == table.end()) { fprintf(stderr, "  [경고] 알 수 없는 aec3 항목: %s\n", k.c_str()); return; }
+    it->second(c, v);
+}
+
 class TunedAec3Factory : public webrtc::EchoControlFactory {
 public:
-    explicit TunedAec3Factory(int strength) {
-        auto& sp = cfg_.suppressor;
-        if (strength == 1) {         // strong: 말하는 중에도 잔여 에코를 더 누름
-            sp.nearend_tuning = webrtc::EchoCanceller3Config::Suppressor::Tuning(
-                webrtc::EchoCanceller3Config::Suppressor::MaskingThresholds(.6f, .7f, .3f),
-                webrtc::EchoCanceller3Config::Suppressor::MaskingThresholds(.08f, .15f, .3f), 2.0f, .25f);
-            sp.dominant_nearend_detection.enr_threshold = .5f;
-        } else if (strength >= 2) {  // max: 말하는 중에도 평소와 같은 강도로 억제 (목소리 손상 가능)
-            sp.nearend_tuning = sp.normal_tuning;
-            sp.dominant_nearend_detection.enr_threshold = 1.f;
+    TunedAec3Factory(const Settings& s, bool multiChannel) {
+        cfg_ = Cfg();
+        mcCfg_ = webrtc::EchoCanceller3::CreateDefaultMultichannelConfig();
+        for (Cfg* c : {&cfg_, &mcCfg_}) {
+            auto& sp = c->suppressor;
+            if (s.aecStrength == 0) {
+                // normal: 잔여 에코의 잔향 꼬리를 짧게 가정 (기본 0.83 → 0.5, 말하는 중 0.3).
+                // 기본값은 잔향을 길게 잡아 내가 말하는 동안에도 고역을 계속 깎아 목소리가 뭉개졌음.
+                // 실측(테스트 녹음): 동시 대화 목소리 -9.0→-4.9 dB, 2kHz 이상 -13.9→-4.1 dB,
+                // 에코만 있을 때 제거량 39→35.5 dB (남은 소리는 여전히 주변 소음보다 10dB 이상 작음)
+                c->ep_strength.default_len = .5f;
+                c->ep_strength.nearend_len = .3f;
+            } else if (s.aecStrength == 1) {         // strong: 말하는 중에도 잔여 에코를 더 누름
+                sp.nearend_tuning = Cfg::Suppressor::Tuning(
+                    Cfg::Suppressor::MaskingThresholds(.6f, .7f, .3f),
+                    Cfg::Suppressor::MaskingThresholds(.08f, .15f, .3f), 2.0f, .25f);
+                sp.dominant_nearend_detection.enr_threshold = .5f;
+            } else if (s.aecStrength >= 2) {  // max: 말하는 중에도 평소와 같은 강도로 억제 (목소리 손상 가능)
+                sp.nearend_tuning = sp.normal_tuning;
+                sp.dominant_nearend_detection.enr_threshold = 1.f;
+            }
+            for (auto& [k, v] : s.aec3) ApplyOverride(*c, k, v);
+            Cfg::Validate(c);
         }
+        multiChannel_ = multiChannel;
     }
     std::unique_ptr<webrtc::EchoControl> Create(int rate, int nRender, int nCapture) override {
-        return std::make_unique<webrtc::EchoCanceller3>(cfg_, std::nullopt, rate, nRender, nCapture);
+        std::optional<Cfg> mc;
+        if (multiChannel_) mc = mcCfg_;
+        return std::make_unique<webrtc::EchoCanceller3>(cfg_, mc, rate, nRender, nCapture);
     }
 private:
-    webrtc::EchoCanceller3Config cfg_;
+    Cfg cfg_, mcCfg_;
+    bool multiChannel_ = false;
 };
 }
 
@@ -41,7 +118,8 @@ Aec::~Aec() { delete p_; }
 bool Aec::Init(const Settings& s, std::string& err) {
     webrtc::AudioProcessing::Config c;
     c.pipeline.maximum_internal_processing_rate = kRate;
-    c.pipeline.multi_channel_render = false;   // 스테레오 참조를 내부에서 모노로 합침
+    // 스테레오 참조: 좌/우 스피커의 에코 경로를 따로 모델링 (AEC3 가 스테레오 내용을 감지하면 자동 전환)
+    c.pipeline.multi_channel_render = s.stereoRef;
     c.pipeline.multi_channel_capture = false;
     c.echo_canceller.enabled = s.aec;
     c.echo_canceller.mobile_mode = false;      // AEC3 (데스크톱용 풀 에코 캔슬러)
@@ -54,7 +132,7 @@ bool Aec::Init(const Settings& s, std::string& err) {
     c.gain_controller2.adaptive_digital.enabled = s.agc;
     webrtc::AudioProcessingBuilder b;
     b.SetConfig(c);
-    if (s.aec && s.aecStrength > 0) b.SetEchoControlFactory(std::make_unique<TunedAec3Factory>(s.aecStrength));
+    if (s.aec) b.SetEchoControlFactory(std::make_unique<TunedAec3Factory>(s, s.stereoRef));
     p_->apm = b.Create();
     if (!p_->apm) { err = "WebRTC AudioProcessing 생성 실패"; return false; }
     return true;

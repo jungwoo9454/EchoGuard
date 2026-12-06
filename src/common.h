@@ -25,6 +25,8 @@ struct Settings {
     int outLatencyMs = 15;            // 출력 버퍼 목표
     int renderPadMs = 20;             // 가상 케이블에 미리 채워두는 양
     bool micRaw = true;               // 마이크를 RAW 모드로 열기(Windows 효과 우회)
+    bool stereoRef = false;           // 스피커 참조를 스테레오 그대로 AEC 에 전달(좌/우 에코 경로 따로 모델링)
+    std::vector<std::pair<std::string, float>> aec3;  // 고급: "aec3.이름=값" 으로 AEC3 파라미터 직접 조정
 };
 
 // 실시간 상태 (엔진 스레드 → UI 스레드)
