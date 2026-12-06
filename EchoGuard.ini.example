@@ -11,6 +11,8 @@ out=CABLE Input
 echo_cancel=1
 ; 말하는 중 잔여 에코 억제 강도: normal / strong / max  (강할수록 목소리가 조금씩 깎일 수 있음)
 aec_strength=normal
+; 칼만 필터(1단계 선형 에코 제거). 동시 대화 때 목소리가 덜 깎임. 0 이면 끔
+kalman=1
 ; 노이즈 제거: off / low / moderate / high / veryhigh
 noise_suppression=moderate
 high_pass=1

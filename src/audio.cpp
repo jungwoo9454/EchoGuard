@@ -415,7 +415,7 @@ int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recordin
                 meter->frames = frameCount;
                 if (frameCount % 50 == 0) {
                     float e; int d; aec.Stats(e, d);
-                    meter->erle = e; meter->delayMs = d;
+                    meter->erle = e; meter->delayMs = d; meter->linErle = aec.LinearErleDb();
                 }
             }
         }

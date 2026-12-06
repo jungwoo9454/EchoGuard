@@ -58,6 +58,11 @@ static void ApplyKey(Settings& s, const std::string& k, const std::string& v) {
     else if (k == "render_pad_ms") s.renderPadMs = std::max(5, std::stoi(v));
     else if (k == "mic_raw") s.micRaw = ParseBool(v);
     else if (k == "stereo_ref") s.stereoRef = ParseBool(v);
+    else if (k == "kalman") s.kalman = ParseBool(v);
+    else if (k == "kalman_noise") s.kalmanNoise = std::clamp(std::stof(v), 0.01f, 100.f);
+    else if (k == "aec3_enabled") s.aec3On = ParseBool(v);
+    else if (k == "kalman_ms") s.kalmanMs = std::clamp(std::stoi(v), 10, 500);
+    else if (k == "kalman_track") s.kalmanTrack = std::clamp(std::stof(v), 0.9f, 1.0f);
     else if (k.rfind("aec3.", 0) == 0) s.aec3.push_back({k.substr(5), std::stof(v)});
 }
 

@@ -25,6 +25,11 @@ struct Settings {
     int outLatencyMs = 15;            // 출력 버퍼 목표
     int renderPadMs = 20;             // 가상 케이블에 미리 채워두는 양
     bool micRaw = true;               // 마이크를 RAW 모드로 열기(Windows 효과 우회)
+    bool kalman = true;               // AEC3 앞에 칼만 필터(PBFDKF)로 선형 에코를 먼저 제거
+    int kalmanMs = 200;               // 칼만 필터 길이 (에코 경로 지연+잔향을 덮어야 함)
+    float kalmanTrack = 0.999f;       // 상태 전이 계수: 작을수록 바뀌는 에코 경로를 빨리 따라감
+    float kalmanNoise = 1.f;          // 관측 잡음 가중: 클수록 동시 대화에 둔감(안정), 작을수록 빠른 적응
+    bool aec3On = true;               // (분석용) false 면 칼만 단계만 사용하고 AEC3 는 끔
     bool stereoRef = false;           // 스피커 참조를 스테레오 그대로 AEC 에 전달(좌/우 에코 경로 따로 모델링)
     std::vector<std::pair<std::string, float>> aec3;  // 고급: "aec3.이름=값" 으로 AEC3 파라미터 직접 조정
 };
@@ -33,6 +38,7 @@ struct Settings {
 struct Meter {
     std::atomic<float> mic{-120.f}, ref{-120.f}, out{-120.f};
     std::atomic<float> erle{NAN};
+    std::atomic<float> linErle{NAN};  // 칼만(선형) 단계 에코 제거량
     std::atomic<int> delayMs{-1};
     std::atomic<int> outBufMs{0};
     std::atomic<int> underruns{0};
@@ -62,6 +68,7 @@ public:
     void ProcessRender(float* L, float* R);   // 각각 kFrame 샘플, 스피커 참조 신호
     void ProcessCapture(float* mono);         // kFrame 샘플, 제자리 처리
     bool Stats(float& erleDb, int& delayMs);
+    float LinearErleDb() const;               // 칼만 단계의 선형 에코 제거량 (꺼져 있으면 NAN)
 private:
     struct Impl;
     Impl* p_;

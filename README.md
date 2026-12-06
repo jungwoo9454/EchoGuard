@@ -61,6 +61,10 @@ Wave:XLR 마이크 ──────────────┐
 | `noise_suppression` | `moderate` | `off/low/moderate/high/veryhigh` |
 | `mic_gain_db`, `out_gain_db` | 0 | 게인 |
 | `ref_advance_ms` | 0 | 테스트 보고서가 권할 때만 |
+| `kalman` | 1 | AEC3 앞에 칼만 필터(PBFDKF)로 선형 에코를 먼저 제거 → 억제기가 덜 깎아 동시 대화 목소리 보존 ↑ |
+| `kalman_ms` | 200 | 칼만 필터 길이(ms). 에코 지연+방 잔향을 덮어야 함 |
+| `kalman_track` | 0.999 | 작을수록 바뀌는 에코 경로를 빨리 따라감 (너무 작으면 불안정) |
+| `kalman_noise` | 1 | 클수록 동시 대화 중 필터가 덜 흔들림, 작을수록 빨리 적응 |
 | `stereo_ref` | 0 | 1 이면 좌/우 스피커 에코를 따로 모델링 (측정상 이 환경에서는 오히려 나빠서 기본 끔) |
 | `aec3.이름` | — | AEC3 내부 파라미터 직접 조정(고급). 예: `aec3.ep_len=0.5`, `aec3.ep_nearend_len=0.3`. 목록은 `src/aec.cpp` 의 `ApplyOverride` |
 
@@ -77,4 +81,4 @@ Wave:XLR 마이크 ──────────────┐
 `pwsh -File build.ps1` — WebRTC AudioProcessing v2.1 (freedesktop) 을 MSVC 로 정적 빌드 후 `build\EchoGuard.exe` 생성.
 필요: Visual Studio C++ 도구, git, Python(meson 자동 설치), ninja.
 
-소스: `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/main.cpp` (명령·테스트·분석), `src/wav.cpp` (WAV, 테스트 신호).
+소스: `src/kalman.cpp` (칼만 선형 에코 제거), `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/main.cpp` (명령·테스트·분석), `src/wav.cpp` (WAV, 테스트 신호).

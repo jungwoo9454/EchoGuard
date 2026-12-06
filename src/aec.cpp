@@ -1,5 +1,6 @@
 // WebRTC AudioProcessing(AEC3) 래퍼
 #include "common.h"
+#include "kalman.h"
 #include "api/audio/audio_processing.h"
 #include "api/scoped_refptr.h"
 #include "api/audio/echo_canceller3_config.h"
@@ -59,6 +60,8 @@ void ApplyOverride(Cfg& c, const std::string& k, float v) {
         {"audibility_lf", [](Cfg& c, float v) { c.echo_audibility.audibility_threshold_lf = v; }},
         {"stationarity", [](Cfg& c, float v) { c.echo_audibility.use_stationarity_properties = v != 0; }},
         {"clock_drift", [](Cfg& c, float v) { c.echo_removal_control.has_clock_drift = v != 0; }},
+        {"use_linear_filter", [](Cfg& c, float v) { c.filter.use_linear_filter = v != 0; }},
+        {"coarse_output", [](Cfg& c, float v) { c.filter.enable_coarse_filter_output_usage = v != 0; }},
         {"reverb_nonlinear", [](Cfg& c, float v) { c.echo_model.model_reverb_in_nonlinear_mode = v != 0; }},
     };
     (void)sp; (void)dn;
@@ -110,6 +113,8 @@ struct Aec::Impl {
     rtc::scoped_refptr<webrtc::AudioProcessing> apm;
     webrtc::StreamConfig render{kRate, 2};
     webrtc::StreamConfig capture{kRate, 1};
+    std::unique_ptr<KalmanAec> kalman;
+    std::vector<float> refMono = std::vector<float>(kFrame, 0.f);
 };
 
 Aec::Aec() : p_(new Impl) {}
@@ -121,7 +126,7 @@ bool Aec::Init(const Settings& s, std::string& err) {
     // 스테레오 참조: 좌/우 스피커의 에코 경로를 따로 모델링 (AEC3 가 스테레오 내용을 감지하면 자동 전환)
     c.pipeline.multi_channel_render = s.stereoRef;
     c.pipeline.multi_channel_capture = false;
-    c.echo_canceller.enabled = s.aec;
+    c.echo_canceller.enabled = s.aec && s.aec3On;
     c.echo_canceller.mobile_mode = false;      // AEC3 (데스크톱용 풀 에코 캔슬러)
     c.high_pass_filter.enabled = s.hpf;
     c.noise_suppression.enabled = s.ns >= 0;
@@ -132,22 +137,31 @@ bool Aec::Init(const Settings& s, std::string& err) {
     c.gain_controller2.adaptive_digital.enabled = s.agc;
     webrtc::AudioProcessingBuilder b;
     b.SetConfig(c);
-    if (s.aec) b.SetEchoControlFactory(std::make_unique<TunedAec3Factory>(s, s.stereoRef));
+    if (s.aec && s.aec3On) b.SetEchoControlFactory(std::make_unique<TunedAec3Factory>(s, s.stereoRef));
     p_->apm = b.Create();
+    if (s.aec && s.kalman)
+        p_->kalman = std::make_unique<KalmanAec>(kFrame, std::max(1, (s.kalmanMs + 9) / 10), s.kalmanTrack);
+    if (p_->kalman) p_->kalman->SetNoiseScale(s.kalmanNoise);
     if (!p_->apm) { err = "WebRTC AudioProcessing 생성 실패"; return false; }
     return true;
 }
 
 void Aec::ProcessRender(float* L, float* R) {
+    if (p_->kalman) for (int i = 0; i < kFrame; ++i) p_->refMono[i] = 0.5f * (L[i] + R[i]);
     float* ch[2] = {L, R};
     p_->apm->ProcessReverseStream(ch, p_->render, p_->render, ch);
 }
 
 void Aec::ProcessCapture(float* mono) {
+    // 1단계: 칼만 필터로 선형 에코 제거 (같은 10ms 시간대의 참조 사용 — 추가 지연 없음)
+    if (p_->kalman) p_->kalman->Process(p_->refMono.data(), mono, mono);
+    // 2단계: AEC3 (남은 에코의 선형 제거 + 비선형 억제) + 노이즈 제거
     float* ch[1] = {mono};
     p_->apm->set_stream_delay_ms(0);  // AEC3 는 지연을 스스로 추정함
     p_->apm->ProcessStream(ch, p_->capture, p_->capture, ch);
 }
+
+float Aec::LinearErleDb() const { return p_->kalman ? p_->kalman->LinearErleDb() : NAN; }
 
 bool Aec::Stats(float& erleDb, int& delayMs) {
     auto st = p_->apm->GetStatistics();
