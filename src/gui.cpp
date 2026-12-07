@@ -284,7 +284,7 @@ void HistoryPlot(float height) {
     draw(g_hist.mic, ImGui::GetColorU32(Hex(0x94A3B8, 0.8f)), 1.5f);
     draw(g_hist.out, ImGui::GetColorU32(kAccent), 2.f);
     ImGui::Dummy(ImVec2(w, height));
-    ImGui::TextColored(kDim, "■ 마이크 원음"); ImGui::SameLine(); ImGui::TextColored(kAccent, "■ 처리 후 (Discord 로 가는 소리)");
+    ImGui::TextColored(kDim, "■ 마이크 원음"); ImGui::SameLine(); ImGui::TextColored(kAccent, "■ 처리 후");
 }
 
 void Card(const ImVec4& col, const char* id, const std::function<void()>& body) {
@@ -356,7 +356,10 @@ void DrawStatus() {
         auto row = [](const char* k, const char* v, const char* tip) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn(); ImGui::TextColored(kDim, "%s", k); if (tip) ImGui::SetItemTooltip("%s", tip);
-            ImGui::TableNextColumn(); ImGui::TextUnformatted(v);
+            ImGui::TableNextColumn();
+            // 값은 오른쪽 끝에 붙임 (자릿수가 바뀌어도 위치가 흔들리지 않게)
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(v).x);
+            ImGui::TextUnformatted(v);
         };
         char b[64];
         sprintf_s(b, std::isnan(e) ? "-" : "%.0f dB", e);
