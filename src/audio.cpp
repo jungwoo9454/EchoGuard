@@ -51,13 +51,26 @@ ComPtr<IMMDevice> FindDevice(EDataFlow flow, const std::wstring& sub, std::wstri
     if (sub.empty()) {
         if (FAILED(en->GetDefaultAudioEndpoint(flow, eConsole, &dev))) { err = "기본 장치가 없습니다"; return nullptr; }
         name = FriendlyName(dev.Get());
-        // VB-CABLE 을 설치하면 Windows 기본 마이크가 "CABLE Output" 으로 바뀌는 경우가 있음 → 마이크는 실제 장치 중 첫 번째
+        // VB-CABLE 을 설치하면 Windows 기본 마이크가 "CABLE Output" 으로 바뀌는 경우가 있음
+        // → 장치 종류가 마이크/헤드셋/핸드셋인 실제 장치 중 첫 번째로 대신함 (가상 케이블·라인 입력·루프백 장치는 고르지 않음)
+        //   대신한 장치 이름은 name 으로 돌려주므로 상태 표시에 그대로 나옴. 해당 장치가 없으면 기본 장치 그대로.
         if (flow == eCapture && Lower(name).find(L"cable") != std::wstring::npos) {
             ComPtr<IMMDeviceCollection> col;
-            en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col);
-            UINT n = 0; if (col) col->GetCount(&n);
+            UINT n = 0;
+            if (SUCCEEDED(en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)) && col) col->GetCount(&n);
             for (UINT i = 0; i < n; ++i) {
-                ComPtr<IMMDevice> d; col->Item(i, &d);
+                ComPtr<IMMDevice> d;
+                if (FAILED(col->Item(i, &d)) || !d) continue;
+                // PKEY_AudioEndpoint_FormFactor (헤더에 선언만 있고 링크할 정의가 없어 직접 정의)
+                static const PROPERTYKEY kFormFactor = {{0x1da5d803, 0xd492, 0x4edd, {0x8c, 0x23, 0xe0, 0xc0, 0xff, 0xee, 0x7f, 0x0e}}, 0};
+                UINT ff = 0;
+                ComPtr<IPropertyStore> ps;
+                if (SUCCEEDED(d->OpenPropertyStore(STGM_READ, &ps))) {
+                    PROPVARIANT v; PropVariantInit(&v);
+                    if (SUCCEEDED(ps->GetValue(kFormFactor, &v)) && v.vt == VT_UI4) ff = v.ulVal;
+                    PropVariantClear(&v);
+                }
+                if (ff != Microphone && ff != Headset && ff != Handset) continue;
                 std::wstring nm = FriendlyName(d.Get());
                 if (Lower(nm).find(L"cable") == std::wstring::npos) { name = nm; return d; }
             }

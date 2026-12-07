@@ -24,7 +24,11 @@ if (-not (Test-Path $vbZip) -or (Get-FileHash $vbZip -Algorithm SHA256).Hash -ne
 } else {
     Write-Host '[1/3] VB-CABLE 패키지 이미 있음' -ForegroundColor DarkGray
 }
-if (-not (Test-Path (Join-Path $vbPack 'VBCABLE_Setup_x64.exe'))) { Expand-Archive -Path $vbZip -DestinationPath $vbPack -Force }
+# 해시 확인된 zip 에서 매번 새로 풀기 (풀어 둔 폴더가 바뀌어 있어도 설치 파일에 섞이지 않게)
+if (Test-Path $vbPack) { Remove-Item -Recurse -Force $vbPack }
+Expand-Archive -Path $vbZip -DestinationPath $vbPack
+$sig = Get-AuthenticodeSignature (Join-Path $vbPack 'VBCABLE_Setup_x64.exe')
+if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=BUREL VINCENT') { throw "VB-CABLE 설치 프로그램 서명 확인 실패 ($($sig.Status))" }
 
 # ---- 2) EchoGuard 빌드
 Write-Host '[2/3] EchoGuard 빌드...' -ForegroundColor Cyan
@@ -33,6 +37,7 @@ if ($LASTEXITCODE -ne 0) { throw 'EchoGuard 빌드 실패' }
 
 # ---- 3) 설치 파일
 $ver = (Select-String -Path (Join-Path $root 'src\version.h') -Pattern 'ECHOGUARD_VERSION "([^"]+)"').Matches[0].Groups[1].Value
+if ($ver -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw "src\version.h 의 버전 형식이 올바르지 않습니다: '$ver'" }
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw 'Inno Setup 6 이 필요합니다: winget install JRSoftware.InnoSetup' }
