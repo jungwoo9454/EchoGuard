@@ -368,6 +368,42 @@ bool NiceSlider(const char* label, float* v, float lo, float hi, float def, floa
     return changed;
 }
 
+// 토글 스위치 (체크박스 대신): 둥근 트랙 + 미끄러지는 손잡이, 켜짐 = 파랑. 오른쪽 이름을 눌러도 바뀜.
+// BeginDisabled 안에서는 흐리게 그려지고 눌리지 않음 (색을 GetColorU32 로 만들어 style.Alpha 가 반영됨)
+bool Toggle(const char* label, bool* v) {
+    const float fs = ImGui::GetFontSize(), lineH = ImGui::GetFrameHeight();
+    const float h = fs * 1.2f, w = h * 1.8f, r = h * 0.5f, gap = ImGui::GetStyle().ItemInnerSpacing.x * 1.6f;
+    const ImVec2 ts = ImGui::CalcTextSize(label, nullptr, true);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float rowH = std::max(lineH, h);
+    const bool pressed = ImGui::InvisibleButton(label, ImVec2(w + gap + ts.x, rowH));
+    if (pressed) *v = !*v;
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+
+    // 손잡이 위치 애니메이션 (약 0.12초). 처음 그릴 때는 현재 값에서 시작
+    ImGuiStorage* st = ImGui::GetStateStorage();
+    const ImGuiID id = ImGui::GetItemID();
+    const float target = *v ? 1.f : 0.f, step = ImGui::GetIO().DeltaTime / 0.12f;
+    float t = st->GetFloat(id, target);
+    t = t < target ? std::min(target, t + step) : std::max(target, t - step);
+    st->SetFloat(id, t);
+
+    auto mix = [](const ImVec4& a, const ImVec4& b, float k) {
+        return ImVec4(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k, a.w + (b.w - a.w) * k);
+    };
+    const ImVec4 off = hovered ? Hex(0x475569) : Hex(0x334155), on = hovered ? Hex(0x60A5FA) : kAccent;
+    auto* dl = ImGui::GetWindowDrawList();
+    const float cy = p.y + rowH * 0.5f;
+    dl->AddRectFilled(ImVec2(p.x, cy - r), ImVec2(p.x + w, cy + r), ImGui::GetColorU32(mix(off, on, t)), r);
+    const float kr = r - fs * 0.15f, kx = p.x + r + (w - 2 * r) * t;
+    dl->AddCircleFilled(ImVec2(kx, cy + fs * 0.04f), kr, ImGui::GetColorU32(Hex(0x000000, 0.25f)));  // 그림자
+    dl->AddCircleFilled(ImVec2(kx, cy), kr, ImGui::GetColorU32(Hex(0xF8FAFC)));
+    dl->AddText(ImVec2(p.x + w + gap, cy - ts.y * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label,
+                label + strlen(label));
+    return pressed;
+}
+
 bool NiceSliderInt(const char* label, int* v, int lo, int hi, int def, int step, const char* fmt) {
     float f = float(*v);
     if (!NiceSlider(label, &f, float(lo), float(hi), float(def), float(step), fmt)) return false;
@@ -496,9 +532,9 @@ void DrawSettings() {
     if (ImGui::SmallButton("장치 목록 새로고침")) RefreshDevices();
 
     ImGui::SeparatorText("처리");
-    ImGui::Checkbox("에코 제거", &s.aec);
+    Toggle("에코 제거", &s.aec);
     ImGui::BeginDisabled(!s.aec);
-    ImGui::Checkbox("칼만 필터 (1단계 선형 에코 제거)", &s.kalman);
+    Toggle("칼만 필터 (1단계 선형 에코 제거)", &s.kalman);
     ImGui::SetItemTooltip("에코를 먼저 '그대로' 빼서 억제기가 덜 깎게 함 → 동시 대화 때 목소리가 덜 뭉개짐 (CPU +1%%)");
     const char* strengths[] = {"보통 (권장 — 목소리 보존 우선)", "강하게 (말하는 중에도 잔여 에코를 더 누름)", "최대 (목소리가 깎일 수 있음)"};
     ImGui::SetNextItemWidth(-1);
@@ -508,8 +544,8 @@ void DrawSettings() {
     int ns = s.ns + 1;
     ImGui::SetNextItemWidth(-1);
     if (ImGui::Combo("##ns", &ns, nsNames, 5)) s.ns = ns - 1;
-    ImGui::Checkbox("저역(럼블) 제거", &s.hpf); ImGui::SameLine(ImGui::GetFontSize() * 12);
-    ImGui::Checkbox("자동 음량(AGC)", &s.agc);
+    Toggle("저역(럼블) 제거", &s.hpf); ImGui::SameLine(ImGui::GetFontSize() * 12);
+    Toggle("자동 음량(AGC)", &s.agc);
     const Settings def;  // 슬라이더 더블클릭 시 돌아갈 기본값
     ImGui::Spacing();
     NiceSlider("마이크 게인", &s.micGainDb, -20.f, 20.f, def.micGainDb, 1.f, "%+.0f dB");
@@ -545,7 +581,7 @@ void DrawSettings() {
     if (dirty) { ImGui::SameLine(); ImGui::TextColored(kWarn, "저장 안 된 변경"); }
 
     ImGui::SeparatorText("실행");
-    if (ImGui::Checkbox("Windows 시작 시 자동 실행 (트레이로)", &g_autostart)) WriteAutostart(g_autostart);
+    if (Toggle("Windows 시작 시 자동 실행 (트레이로)", &g_autostart)) WriteAutostart(g_autostart);
     ImGui::TextColored(kDim, "설정 파일: %s", Utf8(IniPath()).c_str());
 }
 
@@ -614,7 +650,7 @@ void DrawStoredResults() {
         CreateDirectoryW(d.c_str(), nullptr);
         ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
-    ImGui::Checkbox("가장 최근 결과도 지우기", &S.includeNewest);
+    Toggle("가장 최근 결과도 지우기", &S.includeNewest);
     if (newest) { ImGui::SameLine(); ImGui::TextColored(kDim, "(최근: %s)", PrettyResultName(newest->name).c_str()); }
 
     ImGui::BeginDisabled(del.empty());
@@ -658,7 +694,7 @@ void DrawTest() {
         ImGui::TextWrapped("약 35초 동안 처리 전/후를 녹음해 에코 제거량과 목소리 보존을 측정합니다. "
                            "스피커 볼륨은 평소 크기로, 마이크는 평소 위치에 두세요. "
                            "(테스트 중에도 EchoGuard 는 계속 동작합니다)");
-        ImGui::Checkbox("테스트 소리 재생 (끄면 A/C 단계에 직접 유튜브·음악을 틀기)", &g_testPlay);
+        Toggle("테스트 소리 재생 (끄면 A/C 단계에 직접 유튜브·음악을 틀기)", &g_testPlay);
         ImGui::PushStyleColor(ImGuiCol_Button, Hex(0x2563EB));
         if (ImGui::Button("테스트 시작", ImVec2(ImGui::GetFontSize() * 10, ImGui::GetFrameHeight() * 1.3f))) StartTest();
         ImGui::PopStyleColor();
