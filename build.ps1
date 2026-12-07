@@ -98,6 +98,9 @@ foreach ($c in $steps) {
     }
 }
 
-Copy-Item -Force $fontLic (Join-Path $out 'Pretendard-LICENSE.txt')  # OFL: 글꼴을 함께 배포할 때 라이선스 동봉
+# 배포할 때 함께 있어야 하는 라이선스: EchoGuard(MIT) + 포함된 오픈소스 전체(Pretendard OFL 포함)
+Copy-Item -Force (Join-Path $root 'LICENSE') (Join-Path $out 'LICENSE.txt')
+Copy-Item -Force (Join-Path $root 'THIRD_PARTY_NOTICES.txt') (Join-Path $out 'THIRD_PARTY_NOTICES.txt')
+Remove-Item -ErrorAction SilentlyContinue (Join-Path $out 'Pretendard-LICENSE.txt')  # 예전 빌드가 만든 파일 (이제 NOTICES 에 포함)
 if (-not (Test-Path (Join-Path $root 'EchoGuard.ini'))) { Copy-Item (Join-Path $root 'EchoGuard.ini.example') (Join-Path $root 'EchoGuard.ini') }
 Write-Host "완료: $out\EchoGuard.exe (GUI), $out\EchoGuardCli.exe (콘솔)" -ForegroundColor Green

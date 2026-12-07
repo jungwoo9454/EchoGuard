@@ -898,6 +898,10 @@ void DrawAbout() {
     BulletWrapped("Dear ImGui (MIT)");
     BulletWrapped("pffft (BSD)");
     BulletWrapped("Pretendard 글꼴 (SIL OFL 1.1)");
+    ImGui::Spacing();
+    ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+    ImGui::TextWrapped("EchoGuard 는 MIT 라이선스입니다. 라이선스 원문은 build 폴더의 LICENSE.txt, THIRD_PARTY_NOTICES.txt 에 있습니다.");
+    ImGui::PopStyleColor();
 }
 
 void DrawUi() {

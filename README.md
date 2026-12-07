@@ -92,3 +92,8 @@ GUI 에서 바꾸는 항목은 `EchoGuard.ini` 에 저장되며 주석과 고급
 필요: Visual Studio C++ 도구, git, Python(meson 자동 설치), ninja.
 
 소스: `src/gui.cpp` (ImGui GUI·트레이), `src/cli.cpp` (콘솔 명령), `src/core.cpp` (설정·엔진 관리·테스트), `src/kalman.cpp` (칼만 선형 에코 제거), `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/wav.cpp` (WAV, 테스트 신호).
+
+## 라이선스
+EchoGuard 는 MIT 라이선스입니다 (`LICENSE`). 실행 파일에 포함된 오픈소스(WebRTC AudioProcessing·Abseil·PFFFT·RNNoise — BSD/Apache 2.0, Dear ImGui — MIT, Pretendard 글꼴 — SIL OFL 1.1)의 저작권·라이선스 원문은 `THIRD_PARTY_NOTICES.txt` 에 있으며, 빌드 시 `build\` 에 함께 복사됩니다. 배포할 때는 이 두 파일을 exe 와 함께 넣으세요.
+
+VB-CABLE 은 EchoGuard 에 포함되지 않습니다. VB-Audio Software 의 도네이션웨어로 별도 라이선스를 따르며(https://vb-audio.com/Services/licensing.htm), 사용자가 https://vb-audio.com/Cable/ 에서 직접 설치합니다.
