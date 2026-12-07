@@ -404,6 +404,91 @@ bool Toggle(const char* label, bool* v) {
     return pressed;
 }
 
+// 콤보박스: 둥근 필드 + 오른쪽 꺾쇠(열리면 위로), 펼친 목록은 둥근 강조 + 선택 항목 파란 글자·✓, 보조 글자는 오른쪽 회색.
+// 열고 닫는 동작은 ImGui 콤보 그대로(BeginCombo)이고 모양만 직접 그림. 반환: 고른 항목 번호, 없으면 -1
+struct ComboItem { std::string text, hint; bool selected = false; };
+int NiceCombo(const char* id, const std::string& preview, const std::vector<ComboItem>& items, const ImVec4* previewCol = nullptr) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float fs = ImGui::GetFontSize();
+    const ImVec2 pad(fs * 0.75f, fs * 0.5f);
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const float w = ImGui::GetContentRegionAvail().x, h = fs + pad.y * 2;
+    const bool enabled = style.Alpha >= 1.f;  // BeginDisabled 안이면 Alpha 가 줄어 있음
+    const bool hot = enabled && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(p, ImVec2(p.x + w, p.y + h));
+    ImDrawList* dl = ImGui::GetWindowDrawList();  // 필드는 바깥 창에 그림 (열리면 현재 창이 목록으로 바뀜)
+
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, pad);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, fs * 0.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, fs * 0.5f);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, 1.f);
+    ImGui::PushStyleColor(ImGuiCol_Border, hot ? Hex(0x3B82F6, 0.8f) : Hex(0x334155));
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, Hex(0x162033));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, Hex(0x1B2840));
+    ImGui::PushStyleColor(ImGuiCol_FrameBgActive, Hex(0x1B2840));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, Hex(0x111A2B));
+    ImGui::SetNextItemWidth(w);
+    const bool open = ImGui::BeginCombo(id, "", ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLarge);
+    ImGui::PopStyleColor(5);
+    ImGui::PopStyleVar(5);
+
+    // 필드: 선택된 이름 + 꺾쇠
+    const float cy = p.y + h * 0.5f, chev = fs * 0.28f;
+    dl->PushClipRect(p, ImVec2(p.x + w - pad.x - chev * 3, p.y + h), true);
+    dl->AddText(ImVec2(p.x + pad.x, cy - fs * 0.5f), ImGui::GetColorU32(previewCol ? *previewCol : style.Colors[ImGuiCol_Text]),
+                preview.c_str());
+    dl->PopClipRect();
+    const float cx = p.x + w - pad.x - chev, d = open ? -1.f : 1.f;
+    const ImVec2 v[3] = {ImVec2(cx - chev, cy - d * chev * 0.5f), ImVec2(cx, cy + d * chev * 0.5f), ImVec2(cx + chev, cy - d * chev * 0.5f)};
+    dl->AddPolyline(v, 3, ImGui::GetColorU32(hot || open ? style.Colors[ImGuiCol_Text] : kDim), 0, fs * 0.11f);
+
+    int picked = -1;
+    if (open) {
+        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));  // 기본 강조는 끄고 직접 그림
+        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0, 0, 0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, fs * 0.15f));
+        ImDrawList* pl = ImGui::GetWindowDrawList();
+        for (int i = 0; i < int(items.size()); ++i) {
+            const ComboItem& it = items[i];
+            ImGui::PushID(i);
+            if (ImGui::Selectable("##item", it.selected, 0, ImVec2(0, fs * 1.9f))) picked = i;
+            if (it.selected && ImGui::IsWindowAppearing()) ImGui::SetItemDefaultFocus();  // 열 때 선택 항목이 보이게
+            const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+            const bool hv = ImGui::IsItemHovered();
+            if (hv || it.selected)
+                pl->AddRectFilled(a, b, ImGui::GetColorU32(hv ? Hex(0x2563EB, 0.35f) : Hex(0x1E3A8A, 0.45f)), fs * 0.35f);
+            const float ty = (a.y + b.y) * 0.5f - fs * 0.5f, right = b.x - fs * (it.selected ? 1.8f : 0.6f);
+            float tx = a.x + fs * 0.6f;
+            if (!it.hint.empty()) {  // 보조 글자: 오른쪽 끝(✓ 왼쪽)에 회색
+                const float hw = ImGui::CalcTextSize(it.hint.c_str()).x;
+                pl->AddText(ImVec2(right - hw, ty), ImGui::GetColorU32(kDim), it.hint.c_str());
+            }
+            pl->AddText(ImVec2(tx, ty), ImGui::GetColorU32(it.selected ? Hex(0x93C5FD) : style.Colors[ImGuiCol_Text]), it.text.c_str());
+            if (it.selected) {  // ✓
+                const float k = fs * 0.32f, kx = b.x - fs * 1.1f, ky = (a.y + b.y) * 0.5f;
+                const ImVec2 c[3] = {ImVec2(kx - k, ky), ImVec2(kx - k * 0.35f, ky + k * 0.65f), ImVec2(kx + k, ky - k * 0.6f)};
+                pl->AddPolyline(c, 3, ImGui::GetColorU32(Hex(0x60A5FA)), 0, fs * 0.12f);
+            }
+            ImGui::PopID();
+        }
+        ImGui::PopStyleVar();
+        ImGui::PopStyleColor(3);
+        ImGui::EndCombo();
+    }
+    return picked;
+}
+
+// 이름 배열용 콤보 (cur 를 바꿨으면 true)
+bool NiceComboIdx(const char* id, int* cur, const char* const* names, int n) {
+    std::vector<ComboItem> items(n);
+    for (int i = 0; i < n; ++i) items[i] = {names[i], "", i == *cur};
+    int k = NiceCombo(id, names[std::clamp(*cur, 0, n - 1)], items);
+    if (k < 0) return false;
+    *cur = k;
+    return true;
+}
+
 bool NiceSliderInt(const char* label, int* v, int lo, int hi, int def, int step, const char* fmt) {
     float f = float(*v);
     if (!NiceSlider(label, &f, float(lo), float(hi), float(def), float(step), fmt)) return false;
@@ -496,18 +581,19 @@ bool DeviceCombo(const char* label, const std::vector<DeviceInfo>& list, std::ws
     int sel = MatchDevice(list, value);
     std::string preview = value.empty() ? (allowDefault ? "Windows 기본 장치 따라가기" : "Windows 기본 장치")
                         : sel >= 0 ? Utf8(list[sel].name) : Utf8(value) + "  (연결 안 됨)";
-    bool changed = false;
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::BeginCombo(label, preview.c_str())) {
-        if (allowDefault && ImGui::Selectable("Windows 기본 장치 따라가기", value.empty())) { value.clear(); changed = true; }
-        for (size_t i = 0; i < list.size(); ++i) {
-            if (!filter(list[i])) continue;
-            std::string n = Utf8(list[i].name) + (list[i].isDefault ? "   (기본)" : "");
-            if (ImGui::Selectable((n + "##" + std::to_string(i)).c_str(), int(i) == sel)) { value = list[i].name; changed = true; }
-        }
-        ImGui::EndCombo();
+    std::vector<ComboItem> items;
+    std::vector<int> map;  // 항목 → list 번호 (-1 = Windows 기본 장치 따라가기)
+    if (allowDefault) { items.push_back({"Windows 기본 장치 따라가기", "", value.empty()}); map.push_back(-1); }
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (!filter(list[i])) continue;
+        items.push_back({Utf8(list[i].name), list[i].isDefault ? "기본" : "", int(i) == sel});
+        map.push_back(int(i));
     }
-    return changed;
+    const bool missing = !value.empty() && sel < 0;  // ini 의 장치가 연결 안 됨 → 경고색
+    int k = NiceCombo(label, preview, items, missing ? &kWarn : nullptr);
+    if (k < 0) return false;
+    if (map[k] < 0) value.clear(); else value = list[map[k]].name;
+    return true;
 }
 
 bool SameSettings(const Settings& a, const Settings& b) {
@@ -537,13 +623,11 @@ void DrawSettings() {
     Toggle("칼만 필터 (1단계 선형 에코 제거)", &s.kalman);
     ImGui::SetItemTooltip("에코를 먼저 '그대로' 빼서 억제기가 덜 깎게 함 → 동시 대화 때 목소리가 덜 뭉개짐 (CPU +1%%)");
     const char* strengths[] = {"보통 (권장 — 목소리 보존 우선)", "강하게 (말하는 중에도 잔여 에코를 더 누름)", "최대 (목소리가 깎일 수 있음)"};
-    ImGui::SetNextItemWidth(-1);
-    ImGui::Combo("##strength", &s.aecStrength, strengths, 3);
+    NiceComboIdx("##strength", &s.aecStrength, strengths, 3);
     ImGui::EndDisabled();
     const char* nsNames[] = {"노이즈 제거 끔", "노이즈 제거 낮음", "노이즈 제거 보통", "노이즈 제거 높음", "노이즈 제거 매우 높음"};
     int ns = s.ns + 1;
-    ImGui::SetNextItemWidth(-1);
-    if (ImGui::Combo("##ns", &ns, nsNames, 5)) s.ns = ns - 1;
+    if (NiceComboIdx("##ns", &ns, nsNames, 5)) s.ns = ns - 1;
     Toggle("저역(럼블) 제거", &s.hpf); ImGui::SameLine(ImGui::GetFontSize() * 12);
     Toggle("자동 음량(AGC)", &s.agc);
     const Settings def;  // 슬라이더 더블클릭 시 돌아갈 기본값
