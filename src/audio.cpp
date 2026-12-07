@@ -353,6 +353,12 @@ EndpointFx QueryEndpointFx(const std::wstring& refSub) {
     std::wstring key = LR"(SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\)" + id.substr(dot + 1) + LR"(\FxProperties)";
     HKEY fx;
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &fx) != ERROR_SUCCESS) return r;
+    // Windows 11 의 설정 → 소리 → 오디오 향상 '끔' 은 같은 키(PKEY_AudioEndpoint_Disable_SysFx)를 장치 속성이 아니라
+    // FxProperties 쪽에 기록함 → 둘 중 하나라도 끔이면 꺼진 것으로 봄
+    DWORD off = 0, offSize = sizeof(off), offType = 0;
+    if (RegQueryValueExW(fx, L"{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},5", nullptr, &offType, (BYTE*)&off, &offSize) == ERROR_SUCCESS &&
+        offType == REG_DWORD && off != 0)
+        r.sysFxDisabled = true;
     // 1/2/7: 구형 SFX/MFX/EFX, 5/6: 스트림/모드, 13/14/15: 복합(Composite) SFX/MFX/EFX, 19/20: 오프로드
     r.sfx = HasClsid(fx, 1) || HasClsid(fx, 5) || HasClsid(fx, 13) || HasClsid(fx, 19);
     r.mfx = HasClsid(fx, 2) || HasClsid(fx, 6) || HasClsid(fx, 14) || HasClsid(fx, 20);

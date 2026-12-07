@@ -12,7 +12,7 @@ std::vector<DeviceInfo> ListDevices(int flow);
 //  실제로 스피커에서 나는 소리와 참조가 달라져 선형 에코 제거가 잘 안 된다.
 struct EndpointFx {
     bool found = false;          // 장치를 찾았는지
-    bool sysFxDisabled = false;  // 사용자가 '오디오 향상'을 끔 (PKEY_AudioEndpoint_Disable_SysFx)
+    bool sysFxDisabled = false;  // 사용자가 '오디오 향상'을 끔 (PKEY_AudioEndpoint_Disable_SysFx — 장치 속성 또는 FxProperties)
     bool sfx = false, mfx = false, efx = false;  // 등록된 효과 종류 (스트림/모드/엔드포인트)
     std::wstring deviceName;
     bool Active() const { return found && !sysFxDisabled && (sfx || mfx || efx); }

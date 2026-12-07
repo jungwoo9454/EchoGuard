@@ -662,7 +662,7 @@ void DrawSettings() {
     ImGui::SameLine();
     if (ImGui::Button("되돌리기")) g_edit = g_cfg;
     ImGui::EndDisabled();
-    if (dirty) { ImGui::SameLine(); ImGui::TextColored(kWarn, "저장 안 된 변경"); }
+    if (dirty) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); ImGui::TextColored(kWarn, "저장 안 된 변경"); }
 
     ImGui::SeparatorText("실행");
     if (Toggle("Windows 시작 시 자동 실행 (트레이로)", &g_autostart)) WriteAutostart(g_autostart);
@@ -735,13 +735,13 @@ void DrawStoredResults() {
         ShellExecuteW(nullptr, L"open", d.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
     Toggle("가장 최근 결과도 지우기", &S.includeNewest);
-    if (newest) { ImGui::SameLine(); ImGui::TextColored(kDim, "(최근: %s)", PrettyResultName(newest->name).c_str()); }
+    if (newest) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); ImGui::TextColored(kDim, "(최근: %s)", PrettyResultName(newest->name).c_str()); }
 
     ImGui::BeginDisabled(del.empty());
     std::string label = del.empty() ? std::string("삭제") : "삭제 (" + std::to_string(del.size()) + "개 · " + FormatBytes(delBytes) + ")";
     if (ImGui::Button((label + "##delresults").c_str())) ImGui::OpenPopup("테스트 데이터 삭제");
     ImGui::EndDisabled();
-    if (!S.msg.empty()) { ImGui::SameLine(); ImGui::TextColored(kDim, "%s", S.msg.c_str()); }
+    if (!S.msg.empty()) { ImGui::SameLine(); ImGui::AlignTextToFramePadding(); ImGui::TextColored(kDim, "%s", S.msg.c_str()); }  // 버튼과 높이 맞춤
 
     if (ImGui::BeginPopupModal("테스트 데이터 삭제", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::Text("테스트 결과 %d개 (%s) 를 지웁니다.", int(del.size()), FormatBytes(delBytes).c_str());
@@ -818,19 +818,31 @@ void DrawTest() {
     }
 }
 
+// 글머리표 + 줄바꿈되는 글 (창이 좁아도 잘리지 않게)
+void BulletWrapped(const char* text) {
+    ImGui::Bullet();
+    ImGui::SameLine();
+    ImGui::TextWrapped("%s", text);
+}
+
 void DrawAbout() {
     ImGui::TextWrapped("스피커 소리(상대방 목소리·음악·게임)가 마이크로 새는 것을 지워서 가상 마이크(VB-CABLE)로 보냅니다.");
     ImGui::Spacing();
     ImGui::TextColored(kDim, "처리 순서");
-    ImGui::BulletText("마이크 + 스피커 루프백(참조) → 칼만 필터(PBFDKF, 선형 에코)");
-    ImGui::BulletText("→ WebRTC AEC3 (남은 에코 제거·억제) → 노이즈 제거 → CABLE Input");
+    BulletWrapped("마이크 + 스피커 루프백(참조) → 칼만 필터(PBFDKF, 선형 에코)");
+    BulletWrapped("→ WebRTC AEC3 (남은 에코 제거·억제) → 노이즈 제거 → CABLE Input");
     ImGui::Spacing();
     ImGui::TextColored(kDim, "콘솔 명령 (build 폴더의 EchoGuardCli.exe)");
-    ImGui::BulletText("list — 장치 목록과 스피커 오디오 향상 상태");
-    ImGui::BulletText("test — 전/후 비교 테스트 (GUI 의 테스트 탭과 같음)");
-    ImGui::BulletText("offline mic.wav ref.wav out.wav — 녹음 재처리, selftest — 합성 신호 검증");
+    BulletWrapped("list — 장치 목록과 스피커 오디오 향상 상태");
+    BulletWrapped("test — 전/후 비교 테스트 (GUI 의 테스트 탭과 같음)");
+    BulletWrapped("offline mic.wav ref.wav out.wav — 녹음 재처리");
+    BulletWrapped("selftest — 합성 신호 검증");
     ImGui::Spacing();
-    ImGui::TextColored(kDim, "오픈소스: WebRTC AudioProcessing (BSD), Dear ImGui (MIT), pffft (BSD), Pretendard 글꼴 (OFL)");
+    ImGui::TextColored(kDim, "오픈소스");
+    BulletWrapped("WebRTC AudioProcessing (BSD)");
+    BulletWrapped("Dear ImGui (MIT)");
+    BulletWrapped("pffft (BSD)");
+    BulletWrapped("Pretendard 글꼴 (SIL OFL 1.1)");
 }
 
 void DrawUi() {
