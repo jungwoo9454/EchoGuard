@@ -254,7 +254,12 @@ void LevelBar(const char* label, float db) {
     }
     ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight() - ImGui::GetStyle().FramePadding.y * 2));
     ImGui::SameLine();
-    if (db <= -119) ImGui::TextDisabled("   -∞ dB"); else ImGui::Text("%6.1f dB", db);
+    // 숫자는 오른쪽 끝에 붙임 (자릿수가 바뀌어도 흔들리지 않게)
+    char b[32];
+    bool silent = db <= -119;
+    if (silent) strcpy_s(b, "-∞ dB"); else sprintf_s(b, "%.1f dB", db);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(b).x);
+    if (silent) ImGui::TextDisabled("%s", b); else ImGui::TextUnformatted(b);
 }
 
 // 최근 10초 마이크(회색) / 출력(파랑) 레벨
@@ -294,6 +299,80 @@ void Card(const ImVec4& col, const char* id, const std::function<void()>& body) 
     body();
     ImGui::EndChild();
     ImGui::PopStyleColor(2);
+}
+
+// 슬라이더: 위쪽에 이름(왼쪽)·값(오른쪽), 아래에 얇은 트랙 + 채워진 부분 + 둥근 손잡이.
+// 드래그로 조절, 더블클릭 = 기본값, 키보드 ←/→ (포커스 시). 트랙 위 작은 점 = 기본값 위치.
+// step: 값을 이 단위로 맞춤, logScale: 로그 눈금 (lo > 0 이어야 함)
+bool NiceSlider(const char* label, float* v, float lo, float hi, float def, float step, const char* fmt, bool logScale = false) {
+    ImGui::PushID(label);
+    ImGui::BeginGroup();
+    const float w = ImGui::GetContentRegionAvail().x, x0 = ImGui::GetCursorPosX(), fs = ImGui::GetFontSize();
+    auto toT = [&](float x) {
+        x = std::clamp(x, lo, hi);
+        return logScale ? std::log(x / lo) / std::log(hi / lo) : (x - lo) / (hi - lo);
+    };
+    auto fromT = [&](float t) {
+        t = std::clamp(t, 0.f, 1.f);
+        return logScale ? lo * std::pow(hi / lo, t) : lo + (hi - lo) * t;
+    };
+
+    // 이름 / 값
+    char val[32]; sprintf_s(val, fmt, *v);
+    ImGui::TextColored(kDim, "%s", label);
+    ImGui::SameLine();
+    ImGui::SetCursorPosX(x0 + w - ImGui::CalcTextSize(val).x);
+    ImGui::TextUnformatted(val);
+
+    // 트랙 (손잡이 반경 + 강조 테두리가 들어갈 높이)
+    const float r = fs * 0.42f, h = r * 3.2f, th = fs * 0.22f;
+    ImVec2 p = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("##track", ImVec2(w, h));
+    const bool hovered = ImGui::IsItemHovered(), active = ImGui::IsItemActive();
+    if (hovered || active) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const float a = p.x + r, b = p.x + w - r, cy = p.y + h * 0.5f;  // 손잡이 중심이 움직이는 범위
+
+    // 직접 조작했을 때만 값을 바꿈 (ini 에 범위 밖 값이 있어도 열어 보기만 해서는 바뀌지 않게)
+    float nv = *v;
+    bool touched = false;
+    if (active) { nv = fromT((ImGui::GetIO().MousePos.x - a) / (b - a)); touched = true; }
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) { nv = def; touched = true; }
+    if (ImGui::IsItemFocused()) {
+        float dir = ImGui::IsKeyPressed(ImGuiKey_LeftArrow) ? -1.f : ImGui::IsKeyPressed(ImGuiKey_RightArrow) ? 1.f : 0.f;
+        if (dir != 0.f) {
+            nv = logScale ? fromT(toT(*v) + dir * 0.01f) : *v + dir * std::max(step, (hi - lo) / 100.f);
+            touched = true;
+        }
+    }
+    bool changed = false;
+    if (touched) {
+        if (step > 0) nv = std::round(nv / step) * step;
+        nv = std::clamp(nv, lo, hi);
+        if (nv == 0.f) nv = 0.f;  // -0 표시 방지
+        changed = nv != *v;
+        *v = nv;
+    }
+
+    auto* dl = ImGui::GetWindowDrawList();
+    const ImU32 accent = ImGui::GetColorU32(kAccent);
+    const float kx = a + (b - a) * toT(*v), dx = a + (b - a) * toT(def);
+    dl->AddRectFilled(ImVec2(p.x, cy - th * 0.5f), ImVec2(p.x + w, cy + th * 0.5f), ImGui::GetColorU32(Hex(0x334155)), th);
+    dl->AddRectFilled(ImVec2(p.x, cy - th * 0.5f), ImVec2(kx, cy + th * 0.5f), accent, th);
+    dl->AddCircleFilled(ImVec2(dx, cy), th * 0.55f, ImGui::GetColorU32(Hex(0x94A3B8, 0.9f)));  // 기본값 위치
+    if (hovered || active) dl->AddCircleFilled(ImVec2(kx, cy), r * (active ? 1.7f : 1.5f), ImGui::GetColorU32(Hex(0x3B82F6, 0.22f)));
+    dl->AddCircleFilled(ImVec2(kx, cy), r, ImGui::GetColorU32(Hex(0xF8FAFC)));
+    dl->AddCircle(ImVec2(kx, cy), r, accent, 0, fs * 0.14f);
+
+    ImGui::EndGroup();
+    ImGui::PopID();
+    return changed;
+}
+
+bool NiceSliderInt(const char* label, int* v, int lo, int hi, int def, int step, const char* fmt) {
+    float f = float(*v);
+    if (!NiceSlider(label, &f, float(lo), float(hi), float(def), float(step), fmt)) return false;
+    *v = int(std::lround(f));
+    return true;
 }
 
 // ---- 화면 구성
@@ -431,23 +510,20 @@ void DrawSettings() {
     if (ImGui::Combo("##ns", &ns, nsNames, 5)) s.ns = ns - 1;
     ImGui::Checkbox("저역(럼블) 제거", &s.hpf); ImGui::SameLine(ImGui::GetFontSize() * 12);
     ImGui::Checkbox("자동 음량(AGC)", &s.agc);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-    ImGui::SliderFloat("마이크 게인", &s.micGainDb, -20.f, 20.f, "%+.0f dB");
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-    ImGui::SliderFloat("출력 게인", &s.outGainDb, -20.f, 20.f, "%+.0f dB");
+    const Settings def;  // 슬라이더 더블클릭 시 돌아갈 기본값
+    ImGui::Spacing();
+    NiceSlider("마이크 게인", &s.micGainDb, -20.f, 20.f, def.micGainDb, 1.f, "%+.0f dB");
+    NiceSlider("출력 게인", &s.outGainDb, -20.f, 20.f, def.outGainDb, 1.f, "%+.0f dB");
+    ImGui::Spacing();
 
     if (ImGui::CollapsingHeader("고급")) {
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        ImGui::SliderInt("칼만 필터 길이", &s.kalmanMs, 40, 400, "%d ms");
+        NiceSliderInt("칼만 필터 길이", &s.kalmanMs, 40, 400, def.kalmanMs, 10, "%.0f ms");
         ImGui::SetItemTooltip("에코 지연 + 방 잔향을 덮어야 함. 기본 200 ms");
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        ImGui::SliderFloat("칼만 추적 계수", &s.kalmanTrack, 0.99f, 0.9999f, "%.4f");
+        NiceSlider("칼만 추적 계수", &s.kalmanTrack, 0.99f, 0.9999f, def.kalmanTrack, 0.0001f, "%.4f");
         ImGui::SetItemTooltip("작을수록 바뀌는 에코 경로를 빨리 따라감 (너무 작으면 불안정). 기본 0.999");
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        ImGui::SliderFloat("칼만 관측 잡음 가중", &s.kalmanNoise, 0.25f, 8.f, "%.2f", ImGuiSliderFlags_Logarithmic);
+        NiceSlider("칼만 관측 잡음 가중", &s.kalmanNoise, 0.25f, 8.f, def.kalmanNoise, 0.01f, "%.2f", true);
         ImGui::SetItemTooltip("클수록 동시 대화 중 필터가 덜 흔들림, 작을수록 빨리 적응. 기본 1");
-        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
-        ImGui::SliderInt("참조 앞당김", &s.refAdvanceMs, -50, 200, "%d ms");
+        NiceSliderInt("참조 앞당김", &s.refAdvanceMs, -50, 200, def.refAdvanceMs, 1, "%.0f ms");
         ImGui::SetItemTooltip("테스트 보고서가 권할 때만 바꾸세요. 기본 0");
         ImGui::TextColored(kDim, "그 밖의 항목(aec3.* 등)은 EchoGuard.ini 에서 직접 수정");
     }
