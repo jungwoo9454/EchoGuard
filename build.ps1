@@ -1,7 +1,8 @@
 # EchoGuard 빌드 스크립트
 #   1) WebRTC AudioProcessing(AEC3) 를 받아 MSVC 로 정적 빌드 (처음 한 번)
 #   2) Dear ImGui 를 받음 (처음 한 번)
-#   3) build/EchoGuard.exe (GUI) 와 build/EchoGuardCli.exe (콘솔) 생성
+#   3) Pretendard 글꼴을 받음 (처음 한 번, GUI exe 에 내장)
+#   4) build/EchoGuard.exe (GUI) 와 build/EchoGuardCli.exe (콘솔) 생성
 # 사용: pwsh -File build.ps1
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
@@ -18,7 +19,7 @@ $inst = Join-Path $root 'third_party\wap-install'
 
 # ---- 1) WebRTC AudioProcessing
 if (-not (Test-Path (Join-Path $inst 'lib\libwebrtc-audio-processing-2.a'))) {
-    Write-Host '[1/3] WebRTC AudioProcessing 빌드 (수 분 걸림)...' -ForegroundColor Cyan
+    Write-Host '[1/4] WebRTC AudioProcessing 빌드 (수 분 걸림)...' -ForegroundColor Cyan
     if (-not (Test-Path $wap)) {
         & git clone https://gitlab.freedesktop.org/pulseaudio/webrtc-audio-processing.git $wap
         & git -C $wap checkout -q v2.1
@@ -29,21 +30,39 @@ if (-not (Test-Path (Join-Path $inst 'lib\libwebrtc-audio-processing-2.a'))) {
     cmd.exe /c "call `"$vcvars`" >nul && $setup && python -m mesonbuild.mesonmain compile -C `"$wapBuild`" && python -m mesonbuild.mesonmain install -C `"$wapBuild`""
     if ($LASTEXITCODE -ne 0) { throw 'WebRTC AudioProcessing 빌드 실패' }
 } else {
-    Write-Host '[1/3] WebRTC AudioProcessing 이미 빌드됨' -ForegroundColor DarkGray
+    Write-Host '[1/4] WebRTC AudioProcessing 이미 빌드됨' -ForegroundColor DarkGray
 }
 
 # ---- 2) Dear ImGui (GUI, MIT) — 고정 버전
 $imgui = Join-Path $root 'third_party\imgui'
 if (-not (Test-Path (Join-Path $imgui 'imgui.cpp'))) {
-    Write-Host '[2/3] Dear ImGui 내려받기 (v1.93.1)...' -ForegroundColor Cyan
+    Write-Host '[2/4] Dear ImGui 내려받기 (v1.93.1)...' -ForegroundColor Cyan
     & git clone -q --depth 1 --branch v1.93.1 https://github.com/ocornut/imgui.git $imgui
     if ($LASTEXITCODE -ne 0) { throw 'Dear ImGui 내려받기 실패' }
 } else {
-    Write-Host '[2/3] Dear ImGui 이미 있음' -ForegroundColor DarkGray
+    Write-Host '[2/4] Dear ImGui 이미 있음' -ForegroundColor DarkGray
 }
 
-# ---- 3) EchoGuard.exe (GUI) + EchoGuardCli.exe (콘솔)
-Write-Host '[3/3] EchoGuard 컴파일...' -ForegroundColor Cyan
+# ---- 3) Pretendard 글꼴 (SIL OFL 1.1) — 고정 버전, 해시 확인 후 exe 리소스로 내장
+$fontDir = Join-Path $root 'third_party\pretendard'
+$fontTtf = Join-Path $fontDir 'Pretendard-Regular.ttf'
+$fontLic = Join-Path $fontDir 'LICENSE.txt'
+$fontSha = '6D0AF5258997AEC7354A6E340FC2325BA321C410CA48B3AF858C8C3D6E92A324'
+$fontUrl = 'https://raw.githubusercontent.com/orioncactus/pretendard/v1.3.9'
+if (-not (Test-Path $fontTtf) -or (Get-FileHash $fontTtf -Algorithm SHA256).Hash -ne $fontSha) {
+    Write-Host '[3/4] Pretendard 글꼴 내려받기 (v1.3.9)...' -ForegroundColor Cyan
+    New-Item -ItemType Directory -Force -Path $fontDir | Out-Null
+    $tmp = "$fontTtf.download"
+    Invoke-WebRequest -UseBasicParsing "$fontUrl/packages/pretendard/dist/public/static/alternative/Pretendard-Regular.ttf" -OutFile $tmp
+    if ((Get-FileHash $tmp -Algorithm SHA256).Hash -ne $fontSha) { Remove-Item $tmp; throw 'Pretendard 글꼴 해시가 맞지 않습니다 (내려받은 파일이 손상되었거나 바뀜)' }
+    Move-Item -Force $tmp $fontTtf
+    Invoke-WebRequest -UseBasicParsing "$fontUrl/LICENSE" -OutFile $fontLic
+} else {
+    Write-Host '[3/4] Pretendard 글꼴 이미 있음' -ForegroundColor DarkGray
+}
+
+# ---- 4) EchoGuard.exe (GUI) + EchoGuardCli.exe (콘솔)
+Write-Host '[4/4] EchoGuard 컴파일...' -ForegroundColor Cyan
 $out = Join-Path $root 'build'
 $obj = Join-Path $out 'obj'
 New-Item -ItemType Directory -Force -Path $obj | Out-Null
@@ -68,7 +87,7 @@ $gui = "src\gui.cpp `"$imgui\imgui.cpp`" `"$imgui\imgui_draw.cpp`" `"$imgui\imgu
 $steps = @(
     "cl $flags /Fo:`"$obj\\`" /c $core",
     "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuardCli.exe`" src\cli.cpp $coreObj /link $hard $libArgs $sysLibs",
-    "rc /nologo /fo `"$obj\gui.res`" src\gui.rc",
+    "rc /nologo /i `"$fontDir`" /fo `"$obj\gui.res`" src\gui.rc",
     "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuard.exe`" $gui $coreObj `"$obj\gui.res`" /link /SUBSYSTEM:WINDOWS $hard $libArgs $sysLibs gdi32.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib"
 )
 foreach ($c in $steps) {
@@ -79,5 +98,6 @@ foreach ($c in $steps) {
     }
 }
 
+Copy-Item -Force $fontLic (Join-Path $out 'Pretendard-LICENSE.txt')  # OFL: 글꼴을 함께 배포할 때 라이선스 동봉
 if (-not (Test-Path (Join-Path $root 'EchoGuard.ini'))) { Copy-Item (Join-Path $root 'EchoGuard.ini.example') (Join-Path $root 'EchoGuard.ini') }
 Write-Host "완료: $out\EchoGuard.exe (GUI), $out\EchoGuardCli.exe (콘솔)" -ForegroundColor Green

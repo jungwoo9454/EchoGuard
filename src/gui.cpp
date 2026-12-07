@@ -317,8 +317,6 @@ void DrawHeader() {
         ImGui::TextColored(st == EngineHost::State::Error ? kBad : kWarn, "%s", msg.c_str());
     else if (st == EngineHost::State::Stopped)
         ImGui::TextColored(kDim, "꺼져 있으면 Discord/Zoom 마이크(CABLE Output)에 소리가 가지 않습니다.");
-    else
-        ImGui::TextColored(kDim, "Discord/Zoom 입력 장치 = \"CABLE Output\"   ·   창을 닫아도 트레이에서 계속 동작");
 
     if (g_fx.Active()) {
         ImGui::Spacing();
@@ -633,7 +631,7 @@ void DrawAbout() {
     ImGui::BulletText("test — 전/후 비교 테스트 (GUI 의 테스트 탭과 같음)");
     ImGui::BulletText("offline mic.wav ref.wav out.wav — 녹음 재처리, selftest — 합성 신호 검증");
     ImGui::Spacing();
-    ImGui::TextColored(kDim, "오픈소스: WebRTC AudioProcessing (BSD), Dear ImGui (MIT), pffft (BSD)");
+    ImGui::TextColored(kDim, "오픈소스: WebRTC AudioProcessing (BSD), Dear ImGui (MIT), pffft (BSD), Pretendard 글꼴 (OFL)");
 }
 
 void DrawUi() {
@@ -670,6 +668,31 @@ void SampleHistory() {
     auto push = [](std::deque<float>& d, float v) { d.push_back(v); while (d.size() > 300) d.pop_front(); };
     push(g_hist.mic, g_host.meter.mic);
     push(g_hist.out, g_host.meter.out);
+}
+
+// 글꼴: exe 에 내장한 Pretendard (리소스 2번). Pretendard 에 없는 글자(장치 이름의 한자 등)는 맑은 고딕에서 가져옴.
+// 내장 글꼴을 못 읽으면 맑은 고딕 → ImGui 기본 글꼴 순. (필요한 글자만 그때그때 만들므로 큰 글꼴도 부담 없음)
+void LoadFonts(ImGuiIO& io) {
+    const char* malgun = "C:\\Windows\\Fonts\\malgun.ttf";
+    bool hasMalgun = GetFileAttributesA(malgun) != INVALID_FILE_ATTRIBUTES;
+    ImFont* main = nullptr;
+    if (HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(2), MAKEINTRESOURCEW(10) /* RT_RCDATA */)) {
+        HGLOBAL h = LoadResource(nullptr, r);
+        void* data = h ? LockResource(h) : nullptr;  // exe 이미지 안의 데이터 → 프로그램이 끝날 때까지 유효
+        DWORD size = SizeofResource(nullptr, r);
+        if (data && size) {
+            ImFontConfig cfg;
+            cfg.FontDataOwnedByAtlas = false;  // 리소스 메모리는 해제하면 안 됨
+            main = io.Fonts->AddFontFromMemoryTTF(data, int(size), 0.f, &cfg);
+        }
+    }
+    if (main && hasMalgun) {
+        ImFontConfig m;
+        m.MergeMode = true;  // 없는 글자만 보충
+        io.Fonts->AddFontFromFileTTF(malgun, 0.f, &m);
+    } else if (!main && !(hasMalgun && io.Fonts->AddFontFromFileTTF(malgun))) {
+        io.Fonts->AddFontDefault();
+    }
 }
 
 void SetupStyle(float scale) {
@@ -780,8 +803,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     SetupStyle(scale);
     ImGui_ImplWin32_Init(g_hwnd);
     ImGui_ImplDX11_Init(g_dev, g_ctx);
-    // 한글: 맑은 고딕 (필요한 글자를 그때그때 불러옴). 없으면 기본 글꼴
-    if (!io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\malgun.ttf")) io.Fonts->AddFontDefault();
+    LoadFonts(io);
 
     LoadIni(g_cfg);
     g_edit = g_cfg;

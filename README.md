@@ -87,7 +87,7 @@ GUI 에서 바꾸는 항목은 `EchoGuard.ini` 에 저장되며 주석과 고급
 
 ## 빌드
 
-`pwsh -File build.ps1` — WebRTC AudioProcessing v2.1 (freedesktop) 을 MSVC 로 정적 빌드하고 Dear ImGui v1.93.1 을 받은 뒤
+`pwsh -File build.ps1` — WebRTC AudioProcessing v2.1 (freedesktop) 을 MSVC 로 정적 빌드하고 Dear ImGui v1.93.1 과 Pretendard 글꼴 v1.3.9 (SIL OFL, SHA-256 확인 후 exe 에 내장)을 받은 뒤
 `build\EchoGuard.exe` (GUI, 트레이 상주) 와 `build\EchoGuardCli.exe` (콘솔 명령) 생성. EchoGuard 가 실행 중이면 트레이에서 종료 후 빌드하세요.
 필요: Visual Studio C++ 도구, git, Python(meson 자동 설치), ninja.
 

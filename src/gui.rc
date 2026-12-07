@@ -1,2 +1,4 @@
 // EchoGuard GUI resources
 1 ICON "echoguard.ico"
+// Pretendard font (SIL OFL 1.1), downloaded by build.ps1 into third_party\pretendard (rc /i)
+2 RCDATA "Pretendard-Regular.ttf"
