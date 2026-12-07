@@ -4,9 +4,11 @@ EchoGuard is licensed under the MIT License (see LICENSE).
 EchoGuard.exe / EchoGuardCli.exe include the following third-party software.
 Their copyright notices and license terms are reproduced below as required.
 
-Not included: VB-CABLE (Virtual Audio Cable) by VB-Audio Software (Vincent Burel).
-EchoGuard only sends audio to it; users install it themselves from
-https://vb-audio.com/Cable/ . VB-CABLE is donationware with its own license
+Not part of EchoGuard: VB-CABLE (Virtual Audio Cable) by VB-Audio Software
+(Vincent Burel), https://vb-audio.com/Cable/ . EchoGuard only sends audio to it.
+The EchoGuard setup program carries VB-Audio's official, unmodified driver pack
+and runs VB-Audio's own installer only if VB-CABLE is not installed yet.
+VB-CABLE is donationware with its own license
 (https://vb-audio.com/Services/licensing.htm); it is not covered by the MIT License.
 
 ==============================================================================

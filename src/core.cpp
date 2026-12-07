@@ -1,6 +1,7 @@
 // GUI·콘솔 공용 기능 — core.h 참고
 #include "core.h"
 #include <windows.h>
+#include <shlobj.h>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -77,13 +78,36 @@ void ApplyKey(Settings& s, const std::string& k, const std::string& v) {
     else if (k.rfind("aec3.", 0) == 0) s.aec3.push_back({k.substr(5), Num(v, -1e4f, 1e4f)});
 }
 
-std::wstring IniPath() {
-    std::wstring a = ExeDir() + L"\\EchoGuard.ini", b = ExeDir() + L"\\..\\EchoGuard.ini";
-    if (GetFileAttributesW(a.c_str()) != INVALID_FILE_ATTRIBUTES) return a;
-    return b;  // build\EchoGuard.exe → 프로젝트 폴더의 EchoGuard.ini
+// 설정(EchoGuard.ini)과 테스트 결과를 둘 폴더
+//  1) exe 옆에 EchoGuard.ini 가 있으면 그 폴더 (휴대용 실행)
+//  2) build\EchoGuard.exe 이고 상위 폴더가 소스 폴더(EchoGuard.ini 또는 .example 있음)면 상위 폴더
+//  3) 그 외 (설치판: Program Files 는 쓰기 불가) → %LOCALAPPDATA%\EchoGuard
+std::wstring DataDir() {
+    static const std::wstring dir = [] {
+        auto exists = [](const std::wstring& p) { return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; };
+        std::wstring exe = ExeDir();
+        if (exists(exe + L"\\EchoGuard.ini")) return exe;
+        size_t cut = exe.find_last_of(L"\\/");
+        if (cut != std::wstring::npos && _wcsicmp(exe.c_str() + cut + 1, L"build") == 0 &&
+            (exists(exe.substr(0, cut) + L"\\EchoGuard.ini") || exists(exe.substr(0, cut) + L"\\EchoGuard.ini.example")))
+            return exe.substr(0, cut);
+        std::wstring d;
+        PWSTR p = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &p))) {
+            d = std::wstring(p) + L"\\EchoGuard";
+            CoTaskMemFree(p);
+            CreateDirectoryW(d.c_str(), nullptr);
+        } else {
+            d = exe;
+        }
+        return d;
+    }();
+    return dir;
 }
 
-std::wstring ResultsDir() { return ExeDir() + L"\\..\\test_results"; }
+std::wstring IniPath() { return DataDir() + L"\\EchoGuard.ini"; }
+
+std::wstring ResultsDir() { return DataDir() + L"\\test_results"; }
 
 namespace {
 struct DirItem { std::wstring name; DWORD attr; uint64_t size; };

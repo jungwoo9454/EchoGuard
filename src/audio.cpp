@@ -51,6 +51,17 @@ ComPtr<IMMDevice> FindDevice(EDataFlow flow, const std::wstring& sub, std::wstri
     if (sub.empty()) {
         if (FAILED(en->GetDefaultAudioEndpoint(flow, eConsole, &dev))) { err = "기본 장치가 없습니다"; return nullptr; }
         name = FriendlyName(dev.Get());
+        // VB-CABLE 을 설치하면 Windows 기본 마이크가 "CABLE Output" 으로 바뀌는 경우가 있음 → 마이크는 실제 장치 중 첫 번째
+        if (flow == eCapture && Lower(name).find(L"cable") != std::wstring::npos) {
+            ComPtr<IMMDeviceCollection> col;
+            en->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col);
+            UINT n = 0; if (col) col->GetCount(&n);
+            for (UINT i = 0; i < n; ++i) {
+                ComPtr<IMMDevice> d; col->Item(i, &d);
+                std::wstring nm = FriendlyName(d.Get());
+                if (Lower(nm).find(L"cable") == std::wstring::npos) { name = nm; return d; }
+            }
+        }
         return dev;
     }
     ComPtr<IMMDeviceCollection> col;

@@ -14,3 +14,6 @@ test_results/
 
 # 개인 설정 (EchoGuard.ini.example 을 복사해 사용)
 EchoGuard.ini
+
+# 설치 파일 출력
+dist/

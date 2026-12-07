@@ -10,7 +10,7 @@ constexpr int kRate = 48000;          // 내부 처리 샘플레이트
 constexpr int kFrame = kRate / 100;   // 10ms = 480 샘플 (WebRTC APM 처리 단위)
 
 struct Settings {
-    std::wstring mic = L"Wave:XLR";   // 마이크 장치 이름(일부). 비우면 Windows 기본 마이크
+    std::wstring mic;                 // 마이크 장치 이름(일부). 비우면 Windows 기본 마이크 (가상 케이블이면 실제 마이크)
     std::wstring ref;                 // 스피커 장치 이름(일부). 비우면 Windows 기본 출력 장치
     std::wstring out = L"CABLE Input";// 처리된 소리를 보낼 장치 (VB-CABLE)
     int ns = 1;                       // 노이즈 제거: -1 끔, 0 low, 1 moderate, 2 high, 3 veryhigh

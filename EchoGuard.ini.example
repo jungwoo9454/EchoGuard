@@ -1,7 +1,7 @@
 ; EchoGuard 설정 — 장치 이름은 일부만 적어도 됨 (EchoGuard.exe list 로 확인)
 
-; 내 마이크
-mic=Wave:XLR
+; 내 마이크 (비워두면 Windows 기본 마이크)
+mic=
 ; 실제로 소리가 나오는 스피커 장치. 비워두면 Windows 기본 출력 장치를 따라감
 ref=
 ; 처리된 소리를 보낼 가상 케이블 (Discord/Zoom 에서는 "CABLE Output" 을 마이크로 선택)

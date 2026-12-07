@@ -3,6 +3,7 @@
 //  - 하나만 실행됨: 다시 실행하면 이미 떠 있는 창을 보여줌
 //  - EchoGuard.exe --tray : 창 없이 트레이로 시작 (Windows 시작 시 자동 실행용)
 #include "core.h"
+#include "version.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
 #include "imgui_impl_dx11.h"
@@ -665,7 +666,7 @@ void DrawSettings() {
 
     ImGui::SeparatorText("장치");
     ImGui::TextColored(kDim, "마이크");
-    DeviceCombo("##mic", g_ins, s.mic, false, notCable);
+    DeviceCombo("##mic", g_ins, s.mic, true, notCable);
     ImGui::TextColored(kDim, "스피커 (에코 참조 — 소리가 실제로 나오는 장치)");
     DeviceCombo("##ref", g_outs, s.ref, true, notCable);
     ImGui::TextColored(kDim, "출력 (가상 마이크 — Discord 에서는 \"CABLE Output\" 선택)");
@@ -881,6 +882,7 @@ void BulletWrapped(const char* text) {
 }
 
 void DrawAbout() {
+    ImGui::TextColored(kDim, "EchoGuard " ECHOGUARD_VERSION);
     ImGui::TextWrapped("스피커 소리(상대방 목소리·음악·게임)가 마이크로 새는 것을 지워서 가상 마이크(VB-CABLE)로 보냅니다.");
     ImGui::Spacing();
     ImGui::TextColored(kDim, "처리 순서");
@@ -900,7 +902,7 @@ void DrawAbout() {
     BulletWrapped("Pretendard 글꼴 (SIL OFL 1.1)");
     ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text, kDim);
-    ImGui::TextWrapped("EchoGuard 는 MIT 라이선스입니다. 라이선스 원문은 build 폴더의 LICENSE.txt, THIRD_PARTY_NOTICES.txt 에 있습니다.");
+    ImGui::TextWrapped("EchoGuard 는 MIT 라이선스입니다. 라이선스 원문은 EchoGuard.exe 와 같은 폴더의 LICENSE.txt, THIRD_PARTY_NOTICES.txt 에 있습니다.");
     ImGui::PopStyleColor();
 }
 

@@ -9,17 +9,25 @@ Wave:XLR 마이크 ──────────────┐
 스피커 출력(루프백, 모든 앱) → AEC3 + 노이즈 제거 → CABLE Input ─→ Discord/Zoom 마이크 = "CABLE Output"
 ```
 
-## 1. 처음 한 번: VB-CABLE 설치 (가상 마이크)
+## 1. 설치
 
-1. `third_party\vbcable\pack\VBCABLE_Setup_x64.exe` 를 **우클릭 → 관리자 권한으로 실행** → *Install Driver*
-   (공식 배포본, VB-Audio 서명 확인됨. 원본: https://vb-audio.com/Cable/)
-2. 재부팅
-3. 설치 후 **Windows 기본 출력 장치가 "CABLE Input" 으로 바뀌어 있으면 스피커(Realtek)로 되돌리세요.**
-   (EchoGuard 가 이 경우를 감지해 알려줍니다)
+### 일반 사용자: 설치 파일
+`EchoGuard_Setup_<버전>.exe` 실행 → (관리자 권한 확인) → 라이선스 동의 → 다음.
+- VB-CABLE(가상 마이크)이 없으면 **VB-Audio 공식 설치 창**이 이어서 열립니다 → *Install Driver* → 완료 후 창 닫기 → **재부팅**
+  (이미 설치돼 있으면 이 단계는 건너뜁니다. VB-CABLE 은 VB-Audio Software 의 도네이션웨어: https://vb-cable.com)
+- 선택 항목: Windows 시작 시 자동 실행(트레이), 바탕화면 바로가기
+- 설정·테스트 녹음은 `%LOCALAPPDATA%\EchoGuard` 에 저장됩니다. 제거는 Windows 설정 → 앱 → EchoGuard (이 폴더도 지울지 물어봄)
+- 서명되지 않은 설치 파일이라 SmartScreen 경고가 나오면 *추가 정보 → 실행*
+- 설치 후 **Windows 기본 출력 장치가 "CABLE Input" 으로 바뀌어 있으면 스피커로 되돌리세요.** (EchoGuard 가 감지해 알려줍니다)
+
+### 소스에서 빌드해 쓰는 경우
+1. `third_party\vbcable\VBCABLE_Driver_Pack45\VBCABLE_Setup_x64.exe` 를 **우클릭 → 관리자 권한으로 실행** → *Install Driver*
+   (`make_installer.ps1` 이 공식 패키지를 받아 SHA-256 확인 후 풀어 둠. 원본: https://vb-audio.com/Cable/)
+2. 재부팅 후 위와 같이 기본 출력 장치 확인
 
 ## 2. 실행
 
-- `start.bat` 더블클릭 (또는 `build\EchoGuard.exe`) → EchoGuard 창이 뜨고 바로 동작합니다
+- 시작 메뉴의 EchoGuard (소스 빌드: `start.bat` 또는 `build\EchoGuard.exe`) → EchoGuard 창이 뜨고 바로 동작합니다
   - **창을 닫아도(X) 트레이에서 계속 동작**합니다. 트레이 아이콘 클릭 → 창 열기, 우클릭 → 켜기/끄기·종료
   - 이미 실행 중일 때 다시 실행하면 떠 있는 창을 보여줍니다 (하나만 실행됨)
   - 창 구성: **상태**(레벨·처리 전/후 그래프·에코 제거 통계) / **설정**(장치·처리·고급, '적용' 시 저장 후 다시 연결) / **테스트** / **정보**
@@ -43,7 +51,7 @@ GUI 의 **테스트** 탭 → '테스트 시작' (또는 콘솔: `test.bat` = `b
 | B (8초) | 말하기, 스피커 무음 | **목소리 보존(dB)** |
 | C (12초) | 말하기 + 스피커 재생 | 동시 대화 — 들어보며 확인 |
 
-결과: `test_results\<날짜>\`
+결과: `test_results\<날짜>\` (설치판: `%LOCALAPPDATA%\EchoGuard\test_results`, 소스 빌드: 프로젝트 폴더)
 - `0_before_then_after.wav` — 처리 전 전체 → 1초 무음 → 처리 후 전체 (바로 들어보기용)
 - `1_before_mic_raw.wav`, `2_after_processed.wav`, `3_speaker_reference.wav`, `report.txt`
 - 결과는 지우기 전까지 남음 (한 번에 약 20MB). GUI 테스트 탭의 "저장된 테스트 데이터" 에서 용량 확인·삭제
@@ -60,10 +68,11 @@ GUI 의 **테스트** 탭 → '테스트 시작' (또는 콘솔: `test.bat` = `b
 ## 4. 설정 (GUI 설정 탭, 또는 `EchoGuard.ini` 직접 수정 후 재시작)
 
 GUI 에서 바꾸는 항목은 `EchoGuard.ini` 에 저장되며 주석과 고급 항목(`aec3.*` 등)은 그대로 유지됩니다.
+`EchoGuard.ini` 위치: exe 옆에 있으면 그것(휴대용), 소스 빌드(`build\`)는 프로젝트 폴더, 그 외(설치판)는 `%LOCALAPPDATA%\EchoGuard`.
 
 | 항목 | 기본 | 설명 |
 |---|---|---|
-| `mic` | `Wave:XLR` | 마이크 이름 일부 |
+| `mic` | (비움) | 마이크 이름 일부. 비우면 Windows 기본 마이크 (기본이 CABLE Output 이면 실제 마이크 중 첫 번째) |
 | `ref` | (비움) | 실제 스피커. 비우면 Windows 기본 출력 장치를 따라감(바뀌면 자동 재연결) |
 | `out` | `CABLE Input` | 가상 케이블 |
 | `aec_strength` | `normal` | `strong`/`max` 는 말하는 중 잔여 에코를 더 누름 (목소리가 조금 깎일 수 있음) |
@@ -91,9 +100,13 @@ GUI 에서 바꾸는 항목은 `EchoGuard.ini` 에 저장되며 주석과 고급
 `build\EchoGuard.exe` (GUI, 트레이 상주) 와 `build\EchoGuardCli.exe` (콘솔 명령) 생성. EchoGuard 가 실행 중이면 트레이에서 종료 후 빌드하세요.
 필요: Visual Studio C++ 도구, git, Python(meson 자동 설치), ninja.
 
+배포용 설치 파일: `pwsh -File make_installer.ps1` → `dist\EchoGuard_Setup_<버전>.exe`
+(VB-CABLE 공식 패키지 다운로드·SHA-256 확인 → build.ps1 → Inno Setup 6. Inno Setup 은 `winget install JRSoftware.InnoSetup`.
+버전은 `src/version.h`, 설치 스크립트는 `installer/EchoGuard.iss`)
+
 소스: `src/gui.cpp` (ImGui GUI·트레이), `src/cli.cpp` (콘솔 명령), `src/core.cpp` (설정·엔진 관리·테스트), `src/kalman.cpp` (칼만 선형 에코 제거), `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/wav.cpp` (WAV, 테스트 신호).
 
 ## 라이선스
 EchoGuard 는 MIT 라이선스입니다 (`LICENSE`). 실행 파일에 포함된 오픈소스(WebRTC AudioProcessing·Abseil·PFFFT·RNNoise — BSD/Apache 2.0, Dear ImGui — MIT, Pretendard 글꼴 — SIL OFL 1.1)의 저작권·라이선스 원문은 `THIRD_PARTY_NOTICES.txt` 에 있으며, 빌드 시 `build\` 에 함께 복사됩니다. 배포할 때는 이 두 파일을 exe 와 함께 넣으세요.
 
-VB-CABLE 은 EchoGuard 에 포함되지 않습니다. VB-Audio Software 의 도네이션웨어로 별도 라이선스를 따르며(https://vb-audio.com/Services/licensing.htm), 사용자가 https://vb-audio.com/Cable/ 에서 직접 설치합니다.
+VB-CABLE 은 EchoGuard 의 일부가 아닙니다. VB-Audio Software 의 도네이션웨어로 별도 라이선스를 따릅니다(https://vb-audio.com/Services/licensing.htm). 설치 파일에는 VB-Audio 공식 드라이버 패키지가 **수정 없이** 들어 있고, VB-CABLE 이 없을 때만 VB-Audio 의 설치 프로그램을 그대로 실행합니다(출처 표시 포함). 회사·업무용 사용은 VB-Audio 에서 별도 라이선스를 사야 합니다.

@@ -7,7 +7,8 @@
 // ---- 설정 (EchoGuard.ini)
 std::wstring ExePath();                         // 실행 파일 전체 경로 (긴 경로 지원)
 std::wstring ExeDir();
-std::wstring IniPath();                         // 읽고 쓸 ini 경로 (exe 옆 → 상위 폴더 순)
+std::wstring DataDir();                         // 설정·테스트 결과 폴더 (exe 옆 / 소스 폴더 / %LOCALAPPDATA%\EchoGuard)
+std::wstring IniPath();                         // DataDir()\EchoGuard.ini
 std::wstring ResultsDir();                      // test_results 폴더
 // test_results 안의 결과 폴더 (EchoGuard 가 만든 YYYYMMDD_HHMMSS / selftest 만). 이름순 = 오래된 것부터
 struct ResultEntry { std::wstring name; uint64_t bytes = 0; bool dated = false; };
