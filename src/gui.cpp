@@ -8,6 +8,7 @@
 #include "imgui_impl_dx11.h"
 #include <windows.h>
 #include <shellapi.h>
+#include <psapi.h>
 #include <d3d11.h>
 #include <algorithm>
 #include <cstdio>
@@ -370,13 +371,17 @@ bool NiceSlider(const char* label, float* v, float lo, float hi, float def, floa
 
 // 토글 스위치 (체크박스 대신): 둥근 트랙 + 미끄러지는 손잡이, 켜짐 = 파랑. 오른쪽 이름을 눌러도 바뀜.
 // BeginDisabled 안에서는 흐리게 그려지고 눌리지 않음 (색을 GetColorU32 로 만들어 style.Alpha 가 반영됨)
-bool Toggle(const char* label, bool* v) {
+// label 의 "##" 뒤는 표시하지 않음 ("##id" 만 주면 스위치만). scale: 스위치 크기, onCol: 켜짐 색 (기본 파랑)
+bool Toggle(const char* label, bool* v, float scale = 1.f, const ImVec4* onCol = nullptr) {
     const float fs = ImGui::GetFontSize(), lineH = ImGui::GetFrameHeight();
-    const float h = fs * 1.2f, w = h * 1.8f, r = h * 0.5f, gap = ImGui::GetStyle().ItemInnerSpacing.x * 1.6f;
-    const ImVec2 ts = ImGui::CalcTextSize(label, nullptr, true);
+    const char* shown = strstr(label, "##");
+    if (!shown) shown = label + strlen(label);
+    const ImVec2 ts = ImGui::CalcTextSize(label, shown);
+    const float h = fs * 1.2f * scale, w = h * 1.8f, r = h * 0.5f;
+    const float gap = shown > label ? ImGui::GetStyle().ItemInnerSpacing.x * 1.6f : 0.f;
     const ImVec2 p = ImGui::GetCursorScreenPos();
     const float rowH = std::max(lineH, h);
-    const bool pressed = ImGui::InvisibleButton(label, ImVec2(w + gap + ts.x, rowH));
+    const bool pressed = ImGui::InvisibleButton(label, ImVec2(w + gap + (shown > label ? ts.x : 0.f), rowH));
     if (pressed) *v = !*v;
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
@@ -392,15 +397,16 @@ bool Toggle(const char* label, bool* v) {
     auto mix = [](const ImVec4& a, const ImVec4& b, float k) {
         return ImVec4(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k, a.w + (b.w - a.w) * k);
     };
-    const ImVec4 off = hovered ? Hex(0x475569) : Hex(0x334155), on = hovered ? Hex(0x60A5FA) : kAccent;
+    const ImVec4 base = onCol ? *onCol : kAccent;
+    const ImVec4 off = hovered ? Hex(0x475569) : Hex(0x334155);
+    const ImVec4 on = hovered ? ImVec4(std::min(1.f, base.x + 0.15f), std::min(1.f, base.y + 0.15f), std::min(1.f, base.z + 0.15f), base.w) : base;
     auto* dl = ImGui::GetWindowDrawList();
     const float cy = p.y + rowH * 0.5f;
     dl->AddRectFilled(ImVec2(p.x, cy - r), ImVec2(p.x + w, cy + r), ImGui::GetColorU32(mix(off, on, t)), r);
-    const float kr = r - fs * 0.15f, kx = p.x + r + (w - 2 * r) * t;
+    const float kr = r - fs * 0.15f * scale, kx = p.x + r + (w - 2 * r) * t;
     dl->AddCircleFilled(ImVec2(kx, cy + fs * 0.04f), kr, ImGui::GetColorU32(Hex(0x000000, 0.25f)));  // 그림자
     dl->AddCircleFilled(ImVec2(kx, cy), kr, ImGui::GetColorU32(Hex(0xF8FAFC)));
-    dl->AddText(ImVec2(p.x + w + gap, cy - ts.y * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label,
-                label + strlen(label));
+    if (shown > label) dl->AddText(ImVec2(p.x + w + gap, cy - ts.y * 0.5f), ImGui::GetColorU32(ImGuiCol_Text), label, shown);
     return pressed;
 }
 
@@ -505,12 +511,12 @@ void DrawHeader() {
     ImGui::TextColored(c, "●"); ImGui::SameLine();
     ImGui::Text("EchoGuard  —  %s", StateText(st));
     ImGui::PopFont();
-    float bw = ImGui::GetFontSize() * 7.f;
+    // 오른쪽 끝: 에코 제거 동작 켜기/끄기 스위치 (켜짐 = 초록, 상태 점과 같은 색)
+    const float sc = 1.35f, sw = ImGui::GetFontSize() * 1.2f * sc * 1.8f;
     ImGui::SameLine();
-    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - bw - ImGui::GetStyle().WindowPadding.x);
-    ImGui::PushStyleColor(ImGuiCol_Button, g_engineOn ? Hex(0x334155) : Hex(0x15803D));
-    if (ImGui::Button(g_engineOn ? "끄기" : "켜기", ImVec2(bw, 0))) { g_engineOn = !g_engineOn; ApplyEngine(); }
-    ImGui::PopStyleColor();
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - sw - ImGui::GetStyle().WindowPadding.x);
+    if (Toggle("##engine", &g_engineOn, sc, &kOk)) ApplyEngine();
+    ImGui::SetItemTooltip(g_engineOn ? "에코 제거 끄기" : "에코 제거 켜기");
 
     std::string msg = g_host.Message();
     if (st == EngineHost::State::Error || st == EngineHost::State::Retrying)
@@ -540,6 +546,48 @@ void DrawHeader() {
     }
 }
 
+// 통계 표의 한 줄: 이름(왼쪽, 흐리게) / 값(오른쪽 끝에 붙임 — 자릿수가 바뀌어도 흔들리지 않게)
+void StatRow(const char* k, const char* v, const char* tip) {
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn(); ImGui::TextColored(kDim, "%s", k); if (tip) ImGui::SetItemTooltip("%s", tip);
+    ImGui::TableNextColumn();
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(v).x);
+    ImGui::TextUnformatted(v);
+}
+
+// ---- 이 프로그램의 CPU·메모리 (창이 보일 때 1초마다 갱신)
+struct {
+    double next = 0;
+    ULONGLONG lastCpu = 0, lastWall = 0;  // 100ns 단위
+    float cpu = -1.f;                     // 전체 CPU 대비 % (작업 관리자와 같은 기준)
+    double ramMb = -1.0;                  // 개인 작업 집합 (작업 관리자 '메모리' 열과 같은 기준)
+} g_res;
+
+void SampleResources() {
+    double now = ImGui::GetTime();
+    if (now < g_res.next) return;
+    g_res.next = now + 1.0;
+    auto u64 = [](const FILETIME& f) { return (ULONGLONG(f.dwHighDateTime) << 32) | f.dwLowDateTime; };
+    FILETIME created, exited, kernel, user, wall;
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        GetSystemTimeAsFileTime(&wall);
+        ULONGLONG cpu = u64(kernel) + u64(user), w = u64(wall);
+        static const DWORD cores = std::max<DWORD>(1, GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
+        if (g_res.lastWall && w > g_res.lastWall)
+            g_res.cpu = float(double(cpu - g_res.lastCpu) / double(w - g_res.lastWall) / cores * 100.0);
+        g_res.lastCpu = cpu; g_res.lastWall = w;
+    }
+    PROCESS_MEMORY_COUNTERS_EX2 mc{};
+    mc.cb = sizeof(mc);
+    if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&mc), sizeof(mc)))
+        g_res.ramMb = mc.PrivateWorkingSetSize / 1048576.0;
+    else {  // 구형 Windows: 작업 집합 전체
+        PROCESS_MEMORY_COUNTERS pc{};
+        pc.cb = sizeof(pc);
+        if (GetProcessMemoryInfo(GetCurrentProcess(), &pc, sizeof(pc))) g_res.ramMb = pc.WorkingSetSize / 1048576.0;
+    }
+}
+
 void DrawStatus() {
     const Meter& m = g_host.meter;
     ImGui::SeparatorText("레벨");
@@ -553,14 +601,7 @@ void DrawStatus() {
     float e = m.erle, le = m.linErle;
     int d = m.delayMs;
     if (ImGui::BeginTable("stats", 2, ImGuiTableFlags_SizingStretchProp)) {
-        auto row = [](const char* k, const char* v, const char* tip) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn(); ImGui::TextColored(kDim, "%s", k); if (tip) ImGui::SetItemTooltip("%s", tip);
-            ImGui::TableNextColumn();
-            // 값은 오른쪽 끝에 붙임 (자릿수가 바뀌어도 위치가 흔들리지 않게)
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize(v).x);
-            ImGui::TextUnformatted(v);
-        };
+        auto row = StatRow;
         char b[64];
         sprintf_s(b, std::isnan(e) ? "-" : "%.0f dB", e);
         row("AEC3 에코 감소 (ERLE)", b, "AEC3 내부 추정치. 스피커 소리가 있을 때 의미 있음");
@@ -572,6 +613,20 @@ void DrawStatus() {
         sprintf_s(b, d < 0 ? "-" : "%d ms", d); row("추정 에코 지연", b, nullptr);
         sprintf_s(b, "%d ms", m.outBufMs.load()); row("출력 버퍼", b, "가상 케이블로 보내기 전 대기 중인 양");
         sprintf_s(b, "%d", m.underruns.load()); row("끊김(언더런)", b, "출력 데이터가 모자랐던 횟수. 계속 늘면 out_latency_ms 를 올려 보세요");
+        ImGui::EndTable();
+    }
+
+    ImGui::SeparatorText("리소스 사용량");
+    SampleResources();
+    if (ImGui::BeginTable("res", 2, ImGuiTableFlags_SizingStretchProp)) {
+        char b[64];
+        if (g_res.cpu < 0) strcpy_s(b, "-");
+        else if (g_res.cpu < 0.05f) strcpy_s(b, "< 0.1 %");  // 0.0 % 로 보이면 멈춘 것처럼 보여서
+        else sprintf_s(b, "%.1f %%", g_res.cpu);
+        StatRow("CPU", b, "EchoGuard 가 쓰는 CPU (전체 CPU 대비, 작업 관리자와 같은 기준).\n"
+                          "창을 띄워 둔 동안은 화면 그리기도 포함되며, 트레이로 숨기면 더 낮아집니다.");
+        sprintf_s(b, g_res.ramMb < 0 ? "-" : "%.1f MB", g_res.ramMb);
+        StatRow("메모리", b, "EchoGuard 가 쓰는 메모리 (작업 관리자의 '메모리' 열과 같은 기준)");
         ImGui::EndTable();
     }
 }
