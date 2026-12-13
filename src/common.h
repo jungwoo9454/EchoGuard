@@ -25,6 +25,7 @@ struct Settings {
     int outLatencyMs = 15;            // 출력 버퍼 목표
     int renderPadMs = 20;             // 가상 케이블에 미리 채워두는 양
     bool micRaw = true;               // 마이크를 RAW 모드로 열기(Windows 효과 우회)
+    bool outExclusive = true;         // 가상 케이블을 독점 모드로 열기 — 화면 공유(프로세스 루프백) 소리에 내 마이크가 섞이지 않게
     bool kalman = true;               // AEC3 앞에 칼만 필터(PBFDKF)로 선형 에코를 먼저 제거
     int kalmanMs = 200;               // 칼만 필터 길이 (에코 경로 지연+잔향을 덮어야 함)
     float kalmanTrack = 0.999f;       // 상태 전이 계수: 작을수록 바뀌는 에코 경로를 빨리 따라감
@@ -32,6 +33,16 @@ struct Settings {
     bool aec3On = true;               // (분석용) false 면 칼만 단계만 사용하고 AEC3 는 끔
     bool stereoRef = false;           // 스피커 참조를 스테레오 그대로 AEC 에 전달(좌/우 에코 경로 따로 모델링)
     std::vector<std::pair<std::string, float>> aec3;  // 고급: "aec3.이름=값" 으로 AEC3 파라미터 직접 조정
+};
+
+// 가상 케이블 출력 방식 (Meter::outMode)
+enum OutMode {
+    kOutUnknown = 0,
+    kOutExclusive,         // 독점 모드: 다른 앱의 루프백(화면 공유 소리)에 잡히지 않음
+    kOutSharedBySetting,   // 공유 모드 (out_exclusive=0)
+    kOutSharedInUse,       // 공유 모드로 대신함: 다른 프로그램이 출력 장치를 쓰는 중
+    kOutSharedNotAllowed,  // 공유 모드로 대신함: 장치 속성에서 독점 모드가 꺼짐
+    kOutSharedFormat,      // 공유 모드로 대신함: 장치가 48kHz 독점 형식을 지원하지 않음 등
 };
 
 // 실시간 상태 (엔진 스레드 → UI 스레드)
@@ -43,9 +54,10 @@ struct Meter {
     std::atomic<int> outBufMs{0};
     std::atomic<int> underruns{0};
     std::atomic<int64_t> frames{0};  // 처리한 10ms 프레임 수
+    std::atomic<int> outMode{kOutUnknown};
     void Reset() {
         mic = -120.f; ref = -120.f; out = -120.f; erle = NAN; linErle = NAN;
-        delayMs = -1; outBufMs = 0; underruns = 0; frames = 0;
+        delayMs = -1; outBufMs = 0; underruns = 0; frames = 0; outMode = kOutUnknown;
     }
 };
 

@@ -31,6 +31,9 @@ out_latency_ms=15
 render_pad_ms=20
 ; 마이크를 RAW 모드로 열어 Windows 효과(Voice Clarity 등)와 중복 처리 방지
 mic_raw=1
+; 가상 케이블(CABLE Input)을 독점 모드로 열기. 공유 모드(0)면 Discord 등의 화면 공유 소리에
+; EchoGuard 가 보내는 내 마이크 소리까지 섞여 방송에 들어감 — 그대로 두기
+out_exclusive=1
 
 ; 고급: AEC3 내부 파라미터 (README 참고). normal 기본값은 ep_len=0.5 / ep_nearend_len=0.3
 ; 에코가 조금 남으면 아래 주석을 풀어 원래 값으로

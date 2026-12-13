@@ -92,6 +92,9 @@ ComPtr<IMMDevice> FindDevice(EDataFlow flow, const std::wstring& sub, std::wstri
 
 enum Mode { kCapture, kLoopback, kRender };
 
+// 장치 버퍼의 샘플 형식 (공유 모드는 항상 F32, 독점 모드는 장치가 지원하는 것)
+enum class SFmt { F32, I32, I24, I16 };
+
 struct WStream {
     ComPtr<IAudioClient> client;
     ComPtr<IAudioCaptureClient> cap;
@@ -99,8 +102,55 @@ struct WStream {
     HANDLE ev = nullptr;
     int ch = 0;
     UINT32 bufFrames = 0;
-    ~WStream() { if (client) client->Stop(); if (ev) CloseHandle(ev); }
+    SFmt fmt = SFmt::F32;
+    ~WStream() { Close(); }
+    void Close() {
+        if (client) client->Stop();
+        if (ev) { CloseHandle(ev); ev = nullptr; }
+        cap.Reset(); ren.Reset(); client.Reset();
+        ch = 0; bufFrames = 0; fmt = SFmt::F32;
+    }
 };
+
+// 모노 float → 장치 버퍼 (모든 채널에 같은 소리)
+void WriteFrames(BYTE* d, const float* x, UINT32 n, const WStream& s) {
+    const int ch = s.ch;
+    for (UINT32 i = 0; i < n; ++i) {
+        const float v = std::clamp(x[i], -1.f, 1.f);
+        for (int c = 0; c < ch; ++c) {
+            const size_t k = size_t(i) * ch + c;
+            switch (s.fmt) {
+            case SFmt::F32: ((float*)d)[k] = v; break;
+            case SFmt::I32: ((int32_t*)d)[k] = (int32_t)std::lrint(double(v) * 2147483647.0); break;
+            case SFmt::I16: ((int16_t*)d)[k] = (int16_t)std::lrint(v * 32767.f); break;
+            case SFmt::I24: {
+                int32_t q = (int32_t)std::lrint(double(v) * 8388607.0);
+                BYTE* p = d + k * 3;
+                p[0] = BYTE(q); p[1] = BYTE(q >> 8); p[2] = BYTE(q >> 16);
+                break;
+            }
+            }
+        }
+    }
+}
+
+WAVEFORMATEXTENSIBLE MakeFormat(int ch, DWORD mask, const GUID& sub, WORD bits, WORD valid) {
+    WAVEFORMATEXTENSIBLE f{};
+    f.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    f.Format.nChannels = (WORD)ch;
+    f.Format.nSamplesPerSec = kRate;
+    f.Format.wBitsPerSample = bits;
+    f.Format.nBlockAlign = (WORD)(bits / 8 * ch);
+    f.Format.nAvgBytesPerSec = kRate * f.Format.nBlockAlign;
+    f.Format.cbSize = 22;
+    f.Samples.wValidBitsPerSample = valid;
+    f.dwChannelMask = mask;
+    f.SubFormat = sub;
+    return f;
+}
+DWORD MaskFor(int ch, DWORD mixMask) {
+    return ch == 1 ? SPEAKER_FRONT_CENTER : ch == 2 ? (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT) : mixMask;
+}
 
 // 공유 모드, 48kHz float 로 연다 (장치 포맷이 다르면 Windows 가 변환: AUTOCONVERTPCM)
 HRESULT OpenStream(IMMDevice* dev, Mode mode, int wantCh, int ms, bool event, bool raw, WStream& s, std::string& err) {
@@ -160,6 +210,75 @@ HRESULT OpenStream(IMMDevice* dev, Mode mode, int wantCh, int ms, bool event, bo
         return S_OK;
     }
     return E_FAIL;
+}
+
+// 출력(가상 케이블)을 독점 모드로 연다.
+//  공유 모드 재생은 Windows 오디오 엔진을 거치므로, 다른 앱의 '프로세스 루프백' 캡처
+//  (Discord·OBS 등의 화면/앱 소리 공유: "Discord 를 뺀 모든 프로그램의 소리")에 EchoGuard 가
+//  CABLE Input 으로 보내는 내 마이크 소리까지 섞여 방송에 들어간다. 독점 모드는 오디오 엔진을
+//  거치지 않고 드라이버 버퍼에 바로 쓰므로 어떤 루프백에도 잡히지 않는다.
+//  타이머 방식(이벤트 없음): 공유 모드와 똑같이 GetCurrentPadding 으로 비어 있는 만큼 채움.
+//  장치가 48kHz 를 직접 지원해야 함 (형식 변환 없음) → float32 / int32 / int24 / int16 순으로 시도.
+HRESULT OpenExclusiveRender(IMMDevice* dev, int ms, WStream& s, std::string& err) {
+    ComPtr<IAudioClient> probe;
+    HRESULT hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)probe.GetAddressOf());
+    if (FAILED(hr)) { err = "IAudioClient 활성화 실패"; return hr; }
+    WAVEFORMATEX* mix = nullptr;
+    if (FAILED(hr = probe->GetMixFormat(&mix))) { err = "GetMixFormat 실패"; return hr; }
+    const int mixCh = mix->nChannels;
+    const DWORD mixMask = mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE ? ((WAVEFORMATEXTENSIBLE*)mix)->dwChannelMask : 0;
+    CoTaskMemFree(mix);
+    REFERENCE_TIME defPeriod = 0, minPeriod = 0;
+    probe->GetDevicePeriod(&defPeriod, &minPeriod);
+
+    struct Cand { SFmt fmt; GUID sub; WORD bits, valid; };
+    const Cand cands[] = {
+        {SFmt::F32, KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, 32, 32},
+        {SFmt::I32, KSDATAFORMAT_SUBTYPE_PCM, 32, 32},
+        {SFmt::I32, KSDATAFORMAT_SUBTYPE_PCM, 32, 24},  // 24비트를 32비트 칸에 (상위 24비트만 유효)
+        {SFmt::I24, KSDATAFORMAT_SUBTYPE_PCM, 24, 24},
+        {SFmt::I16, KSDATAFORMAT_SUBTYPE_PCM, 16, 16},
+    };
+    const int chans[] = {2, mixCh, 1};
+    HRESULT last = AUDCLNT_E_UNSUPPORTED_FORMAT;
+    for (int ci = 0; ci < 3; ++ci) {
+        const int ch = chans[ci];
+        if (ch < 1 || (ci == 1 && ch == 2)) continue;
+        for (const Cand& c : cands) {
+            WAVEFORMATEXTENSIBLE f = MakeFormat(ch, MaskFor(ch, mixMask), c.sub, c.bits, c.valid);
+            if (probe->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &f.Format, nullptr) != S_OK) continue;
+            REFERENCE_TIME dur = REFERENCE_TIME(ms) * 10000;
+            for (int attempt = 0; attempt < 2; ++attempt) {
+                s.Close();
+                hr = dev->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, (void**)s.client.GetAddressOf());
+                if (FAILED(hr)) break;
+                hr = s.client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, 0, dur, defPeriod, &f.Format, nullptr);
+                if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && attempt == 0) {
+                    // 일부 드라이버: 버퍼 크기를 정렬된 값으로 다시 (GetBufferSize 가 정렬된 프레임 수를 알려 줌)
+                    UINT32 frames = 0;
+                    s.client->GetBufferSize(&frames);
+                    dur = REFERENCE_TIME(1e7 * frames / kRate + 0.5);
+                    continue;
+                }
+                break;
+            }
+            if (SUCCEEDED(hr)) {
+                s.ch = ch; s.fmt = c.fmt;
+                s.client->GetBufferSize(&s.bufFrames);
+                if (SUCCEEDED(hr = s.client->GetService(IID_PPV_ARGS(&s.ren)))) return S_OK;
+            }
+            s.Close();
+            last = hr;
+            // 형식 문제가 아니면 다른 형식을 시도해도 소용없음
+            if (hr == AUDCLNT_E_DEVICE_IN_USE || hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED ||
+                hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING)
+                goto done;
+        }
+    }
+done:
+    char b[96]; sprintf_s(b, "독점 모드로 열지 못함 (0x%08lX)", (unsigned long)last);
+    err = b;
+    return FAILED(last) ? last : E_FAIL;
 }
 
 int64_t NowQpc100ns() {
@@ -437,7 +556,22 @@ int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recordin
     HRESULT hr;
     if (FAILED(hr = OpenStream(micDev.Get(), kCapture, 0, 20, true, s.micRaw, mic, err))) { err = "마이크: " + err; return DeviceLost(hr) ? 1 : 2; }
     if (FAILED(hr = OpenStream(refDev.Get(), kLoopback, 0, 200, false, false, loop, err))) { err = "스피커 루프백: " + err; return DeviceLost(hr) ? 1 : 2; }
-    if (needOutput && FAILED(hr = OpenStream(outDev.Get(), kRender, 0, 100, false, false, out, err))) { err = "출력: " + err; return DeviceLost(hr) ? 1 : 2; }
+    if (needOutput) {
+        int outMode = kOutSharedBySetting;
+        if (s.outExclusive) {
+            std::string why;
+            hr = OpenExclusiveRender(outDev.Get(), 100, out, why);
+            if (SUCCEEDED(hr)) outMode = kOutExclusive;
+            else if (DeviceLost(hr)) { err = "출력: " + why; return 1; }
+            else outMode = hr == AUDCLNT_E_DEVICE_IN_USE ? kOutSharedInUse
+                         : hr == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED ? kOutSharedNotAllowed : kOutSharedFormat;
+        }
+        if (outMode != kOutExclusive &&
+            FAILED(hr = OpenStream(outDev.Get(), kRender, 0, 100, false, false, out, err))) { err = "출력: " + err; return DeviceLost(hr) ? 1 : 2; }
+        if (meter) meter->outMode = outMode;
+        printf("  출력 방식: %s\n", outMode == kOutExclusive ? "독점 모드 (화면 공유 소리에 섞이지 않음)"
+                                   : "공유 모드 — 화면 공유 소리에 내 마이크가 섞일 수 있음");
+    }
 
     Aec aec;
     if (!aec.Init(s, err)) return 2;
@@ -546,9 +680,7 @@ int RunEngine(const Settings& s, std::atomic<bool>& stop, Meter* meter, Recordin
                 }
                 BYTE* d = nullptr;
                 if (write && SUCCEEDED(out.ren->GetBuffer(write, &d))) {
-                    float* f = (float*)d;
-                    for (UINT32 i = 0; i < write; ++i)
-                        for (int c = 0; c < out.ch; ++c) f[i * out.ch + c] = tmp[i];
+                    WriteFrames(d, tmp.data(), write, out);
                     out.ren->ReleaseBuffer(write, 0);
                 }
             }

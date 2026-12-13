@@ -545,6 +545,26 @@ void DrawHeader() {
             if (ImGui::Button("소리 설정 열기##cable")) OpenSoundSettings();
         });
     }
+    // 가상 케이블을 독점 모드로 열지 못해 공유 모드로 동작 중 → Discord 화면 공유 등에 내 마이크가 섞일 수 있음
+    const int om = g_host.meter.outMode;
+    if (st == EngineHost::State::Running && om >= kOutSharedInUse) {
+        ImGui::Spacing();
+        Card(kWarn, "exclcard", [om] {
+            ImGui::TextColored(kWarn, "화면 공유 소리에 내 마이크가 섞일 수 있습니다");
+            const char* why =
+                om == kOutSharedInUse ? "다른 프로그램이 CABLE Input 을 쓰고 있어 독점 모드로 열지 못했습니다. "
+                                        "CABLE Input 으로 소리를 내는 프로그램(기본 출력 장치 설정 포함)을 끄고 '다시 시도'를 누르세요."
+              : om == kOutSharedNotAllowed ? "CABLE Input 의 독점 모드가 꺼져 있습니다. 소리 제어판 → 재생 → CABLE Input → 속성 → 고급 → "
+                                             "'응용 프로그램이 이 장치를 단독 모드로 사용할 수 있음'을 켜고 '다시 시도'를 누르세요."
+                                           : "CABLE Input 이 48kHz 독점 형식을 지원하지 않아 공유 모드로 동작합니다.";
+            ImGui::TextWrapped("%s", why);
+            ImGui::TextWrapped("공유 모드에서는 Discord 등의 화면 공유(앱 소리 포함)가 EchoGuard 가 가상 마이크로 보내는 소리까지 "
+                               "방송에 넣습니다.");
+            if (ImGui::Button("다시 시도##excl")) ApplyEngine();
+            ImGui::SameLine();
+            if (ImGui::Button("소리 제어판 열기")) ShellExecuteW(nullptr, L"open", L"control.exe", L"mmsys.cpl", nullptr, SW_SHOWNORMAL);
+        });
+    }
 }
 
 // 통계 표의 한 줄: 이름(왼쪽, 흐리게) / 값(오른쪽 끝에 붙임 — 자릿수가 바뀌어도 흔들리지 않게)
@@ -614,6 +634,10 @@ void DrawStatus() {
         sprintf_s(b, d < 0 ? "-" : "%d ms", d); row("추정 에코 지연", b, nullptr);
         sprintf_s(b, "%d ms", m.outBufMs.load()); row("출력 버퍼", b, "가상 케이블로 보내기 전 대기 중인 양");
         sprintf_s(b, "%d", m.underruns.load()); row("끊김(언더런)", b, "출력 데이터가 모자랐던 횟수. 계속 늘면 out_latency_ms 를 올려 보세요");
+        const int om = m.outMode;
+        row("가상 케이블 출력", om == kOutExclusive ? "독점 모드" : om == kOutUnknown ? "-" : "공유 모드",
+            "독점 모드: Discord 등의 화면 공유 소리에 내 마이크가 섞이지 않습니다.\n"
+            "공유 모드: 화면 공유(앱 소리 포함)에 EchoGuard 가 가상 마이크로 보내는 소리까지 들어갈 수 있습니다.");
         ImGui::EndTable();
     }
 

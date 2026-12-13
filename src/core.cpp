@@ -69,6 +69,7 @@ void ApplyKey(Settings& s, const std::string& k, const std::string& v) {
     else if (k == "out_latency_ms") s.outLatencyMs = Int(v, 5, 300);
     else if (k == "render_pad_ms") s.renderPadMs = Int(v, 5, 300);
     else if (k == "mic_raw") s.micRaw = ParseBool(v);
+    else if (k == "out_exclusive") s.outExclusive = ParseBool(v);
     else if (k == "stereo_ref") s.stereoRef = ParseBool(v);
     else if (k == "kalman") s.kalman = ParseBool(v);
     else if (k == "kalman_noise") s.kalmanNoise = Num(v, 0.01f, 100.f);
