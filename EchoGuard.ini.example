@@ -22,6 +22,9 @@ agc=0
 mic_gain_db=0
 out_gain_db=0
 
+; GitHub 에서 새 버전 자동 확인 (하루 한 번). 0 이면 끔
+update_check=1
+
 ; ---- 고급 (보통 그대로) ----
 ; 스피커 루프백 데이터를 기다리는 시간
 ref_wait_ms=20

@@ -40,6 +40,14 @@ Wave:XLR 마이크 ──────────────┐
 
 윈도우 시작 시 자동 실행: 설정 탭 → **Windows 시작 시 자동 실행 (트레이로)** 체크 (현재 사용자 Run 레지스트리에 `EchoGuard.exe --tray` 등록).
 
+## 업데이트
+
+EchoGuard 는 GitHub 릴리스(https://github.com/jungwoo9454/EchoGuard/releases)에서 새 버전을 확인합니다 (시작 20초 뒤, 그 뒤 하루 한 번).
+- 새 버전이 있으면 창 위쪽에 알림이 뜹니다 (창이 숨겨져 있으면 트레이 알림). **업데이트** → 내려받기 → SHA-256 확인 → 관리자 권한 확인 → 설치 → EchoGuard 가 자동으로 다시 켜짐
+- 내려받은 설치 파일은 GitHub 가 알려 주는 SHA-256 과 같을 때만 실행합니다. 설정·테스트 녹음은 그대로 유지
+- 정보 탭 → 업데이트: 자동 확인 끄기(`update_check=0`), 지금 확인, 릴리스 페이지
+- 1.1.0 보다 오래된 버전에는 이 기능이 없으므로 한 번은 설치 파일을 직접 실행해 업데이트하세요
+
 ## 3. 전/후 비교 테스트
 
 GUI 의 **테스트** 탭 → '테스트 시작' (또는 콘솔: `test.bat` = `build\EchoGuardCli.exe test`) — 약 35초:
@@ -84,6 +92,7 @@ GUI 에서 바꾸는 항목은 `EchoGuard.ini` 에 저장되며 주석과 고급
 | `kalman_track` | 0.999 | 작을수록 바뀌는 에코 경로를 빨리 따라감 (너무 작으면 불안정) |
 | `kalman_noise` | 1 | 클수록 동시 대화 중 필터가 덜 흔들림, 작을수록 빨리 적응 |
 | `out_exclusive` | 1 | 가상 케이블을 독점 모드로 엶. 공유 모드면 Discord 화면 공유 등 '앱 소리' 캡처에 EchoGuard 가 보내는 내 마이크 소리까지 섞여 방송에 들어감 |
+| `update_check` | 1 | GitHub 에서 새 버전 자동 확인 (정보 탭에서도 끄고 켤 수 있음) |
 | `stereo_ref` | 0 | 1 이면 좌/우 스피커 에코를 따로 모델링 (측정상 이 환경에서는 오히려 나빠서 기본 끔) |
 | `aec3.이름` | — | AEC3 내부 파라미터 직접 조정(고급). 예: `aec3.ep_len=0.5`, `aec3.ep_nearend_len=0.3`. 목록은 `src/aec.cpp` 의 `ApplyOverride` |
 
@@ -102,11 +111,14 @@ GUI 에서 바꾸는 항목은 `EchoGuard.ini` 에 저장되며 주석과 고급
 `build\EchoGuard.exe` (GUI, 트레이 상주) 와 `build\EchoGuardCli.exe` (콘솔 명령) 생성. EchoGuard 가 실행 중이면 트레이에서 종료 후 빌드하세요.
 필요: Visual Studio C++ 도구, git, Python(meson 자동 설치), ninja.
 
+새 버전 배포(자동 업데이트로 전달): `src/version.h` 의 버전을 올려 커밋 → `pwsh -File release.ps1 -Notes "바뀐 내용"`
+(설치 파일 생성 → `git push` → GitHub 릴리스 `v<버전>` 에 설치 파일 업로드 → GitHub 의 SHA-256 이 로컬 파일과 같은지 확인. gh CLI 로그인 필요)
+
 배포용 설치 파일: `pwsh -File make_installer.ps1` → `dist\EchoGuard_Setup_<버전>.exe`
 (VB-CABLE 공식 패키지 다운로드·SHA-256 확인 → build.ps1 → Inno Setup 6. Inno Setup 은 `winget install JRSoftware.InnoSetup`.
 버전은 `src/version.h`, 설치 스크립트는 `installer/EchoGuard.iss`)
 
-소스: `src/gui.cpp` (ImGui GUI·트레이), `src/cli.cpp` (콘솔 명령), `src/core.cpp` (설정·엔진 관리·테스트), `src/kalman.cpp` (칼만 선형 에코 제거), `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/wav.cpp` (WAV, 테스트 신호).
+소스: `src/gui.cpp` (ImGui GUI·트레이), `src/update.cpp` (GitHub 릴리스 확인·내려받기·SHA-256 확인·설치), `src/cli.cpp` (콘솔 명령), `src/core.cpp` (설정·엔진 관리·테스트), `src/kalman.cpp` (칼만 선형 에코 제거), `src/audio.cpp` (WASAPI 캡처·루프백·출력, QPC 타임스탬프 정렬, 드리프트 보정), `src/aec.cpp` (AEC3), `src/wav.cpp` (WAV, 테스트 신호).
 
 ## 라이선스
 EchoGuard 는 MIT 라이선스입니다 (`LICENSE`). 실행 파일에 포함된 오픈소스(WebRTC AudioProcessing·Abseil·PFFFT·RNNoise — BSD/Apache 2.0, Dear ImGui — MIT, Pretendard 글꼴 — SIL OFL 1.1)의 저작권·라이선스 원문은 `THIRD_PARTY_NOTICES.txt` 에 있으며, 빌드 시 `build\` 에 함께 복사됩니다. 배포할 때는 이 두 파일을 exe 와 함께 넣으세요.
