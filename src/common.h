@@ -25,6 +25,7 @@ struct Settings {
     int outLatencyMs = 15;            // 출력 버퍼 목표
     int renderPadMs = 20;             // 가상 케이블에 미리 채워두는 양
     bool micRaw = true;               // 마이크를 RAW 모드로 열기(Windows 효과 우회)
+    bool updateCheck = true;          // GitHub 에서 새 버전 자동 확인 (시작 시 + 하루마다)
     bool outExclusive = true;         // 가상 케이블을 독점 모드로 열기 — 화면 공유(프로세스 루프백) 소리에 내 마이크가 섞이지 않게
     bool kalman = true;               // AEC3 앞에 칼만 필터(PBFDKF)로 선형 에코를 먼저 제거
     int kalmanMs = 200;               // 칼만 필터 길이 (에코 경로 지연+잔향을 덮어야 함)

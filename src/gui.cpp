@@ -3,6 +3,7 @@
 //  - 하나만 실행됨: 다시 실행하면 이미 떠 있는 창을 보여줌
 //  - EchoGuard.exe --tray : 창 없이 트레이로 시작 (Windows 시작 시 자동 실행용)
 #include "core.h"
+#include "update.h"
 #include "version.h"
 #include "imgui.h"
 #include "imgui_impl_win32.h"
@@ -23,6 +24,7 @@ constexpr UINT WM_TRAY = WM_APP + 1;      // 트레이 아이콘 이벤트
 constexpr UINT WM_SHOWME = WM_APP + 2;    // 두 번째 실행 → 기존 창 보이기
 constexpr UINT kTrayId = 1;
 constexpr UINT_PTR kTimerTray = 1;
+constexpr UINT_PTR kTimerUpdate = 2;    // 새 버전 확인 (시작 20초 뒤, 그 뒤 1시간마다 — 실제 확인은 하루 한 번)
 enum { kMenuOpen = 100, kMenuToggle, kMenuQuit };
 
 // ---- D3D11 (ImGui 예제와 같은 구성)
@@ -85,6 +87,12 @@ EndpointFx g_fx;                 // 스피커 오디오 향상 상태
 bool g_cableIsDefault = false;   // Windows 기본 출력이 가상 케이블인 실수
 std::vector<DeviceInfo> g_outs, g_ins;
 bool g_autostart = false;
+
+// ---- 자동 업데이트
+Updater g_upd;
+std::string g_updDismissed;      // '나중에' 를 누른 버전 (이번 실행 동안 알림 숨김)
+std::string g_updNotified;       // 트레이 알림을 이미 띄운 버전
+ULONGLONG g_lastUpdCheck = 0;    // 마지막 자동 확인 시각 (GetTickCount64)
 
 struct History { std::deque<float> mic, out; };
 History g_hist;
@@ -200,6 +208,25 @@ void UpdateTrayTip() {
         if (!std::isnan(e)) { char b[48]; sprintf_s(b, " (에코 -%.0f dB)", e); t += b; }
     }
     TraySetTip(Wide(t));
+}
+
+// 새 버전 자동 확인: 하루 한 번 (설정에서 끌 수 있음)
+void OnUpdateTimer() {
+    SetTimer(g_hwnd, kTimerUpdate, 60 * 60 * 1000, nullptr);
+    if (!g_cfg.updateCheck) return;
+    ULONGLONG now = GetTickCount64();
+    if (g_lastUpdCheck && now - g_lastUpdCheck < 24ull * 60 * 60 * 1000) return;
+    g_lastUpdCheck = now;
+    g_upd.CheckAsync();
+}
+
+// 1초마다: 새 버전을 찾았고 창이 숨겨져 있으면 트레이 알림 한 번
+void NotifyUpdate() {
+    if (g_upd.GetState() != Updater::State::Available) return;
+    std::string v = g_upd.Info().version;
+    if (v == g_updNotified || v == g_updDismissed) return;
+    g_updNotified = v;
+    if (!g_visible) TrayBalloon(L"EchoGuard 새 버전이 나왔습니다", (L"버전 " + Wide(v) + L" — 클릭해서 창을 열고 업데이트하세요.").c_str());
 }
 
 void ShowMain() {
@@ -503,6 +530,42 @@ bool NiceSliderInt(const char* label, int* v, int lo, int hi, int def, int step,
     return true;
 }
 
+void OpenUrl(const std::string& u) {
+    if (u.rfind("https://", 0) == 0) ShellExecuteW(nullptr, L"open", Wide(u).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+// 새 버전 알림: 업데이트 → 내려받기·SHA-256 확인 → 설치 프로그램(관리자 확인) → 설치 후 자동으로 다시 실행
+void DrawUpdateBanner() {
+    using S = Updater::State;
+    const S us = g_upd.GetState();
+    const ReleaseInfo info = g_upd.Info();
+    bool show = us == S::Downloading || us == S::Launched ||
+                ((us == S::Available || (us == S::Error && g_upd.InstallFailed())) && info.version != g_updDismissed);
+    if (!show) return;
+    ImGui::Spacing();
+    Card(kAccent, "updcard", [&] {
+        if (us == S::Downloading) {
+            ImGui::TextColored(kAccent, "EchoGuard %s 내려받는 중...", info.version.c_str());
+            ImGui::ProgressBar(g_upd.Progress(), ImVec2(-1, 0));
+            return;
+        }
+        if (us == S::Launched) {
+            ImGui::TextColored(kAccent, "설치 프로그램을 실행했습니다");
+            ImGui::TextWrapped("설치가 끝나면 EchoGuard 가 자동으로 다시 켜집니다. (그동안 몇 초간 가상 마이크 소리가 끊깁니다)");
+            return;
+        }
+        ImGui::TextColored(kAccent, "새 버전 %s 이 나왔습니다 (지금 %s)", info.version.c_str(), ECHOGUARD_VERSION);
+        if (us == S::Error) ImGui::TextColored(kBad, "%s", g_upd.Error().c_str());
+        else ImGui::TextWrapped("업데이트를 누르면 내려받아 확인한 뒤 설치합니다. 관리자 권한 확인 창이 한 번 뜨고, 설치 중 몇 초간 가상 마이크 소리가 끊깁니다.");
+        ImGui::PushStyleColor(ImGuiCol_Button, Hex(0x2563EB));
+        if (ImGui::Button(us == S::Error ? "다시 시도##upd" : "업데이트")) g_upd.InstallAsync(false);
+        ImGui::PopStyleColor();
+        if (!info.pageUrl.empty()) { ImGui::SameLine(); if (ImGui::Button("변경 내용 보기")) OpenUrl(info.pageUrl); }
+        ImGui::SameLine();
+        if (ImGui::Button("나중에##upd")) g_updDismissed = info.version;
+    });
+}
+
 // ---- 화면 구성
 void DrawHeader() {
     auto st = g_host.GetState();
@@ -525,6 +588,7 @@ void DrawHeader() {
     else if (st == EngineHost::State::Stopped)
         ImGui::TextColored(kDim, "꺼져 있으면 Discord/Zoom 마이크(CABLE Output)에 소리가 가지 않습니다.");
 
+    DrawUpdateBanner();
     if (g_fx.Active()) {
         ImGui::Spacing();
         Card(kWarn, "fxcard", [] {
@@ -905,10 +969,40 @@ void BulletWrapped(const char* text) {
     ImGui::TextWrapped("%s", text);
 }
 
+void DrawUpdateSection() {
+    using S = Updater::State;
+    ImGui::SeparatorText("업데이트");
+    bool on = g_cfg.updateCheck;
+    if (Toggle("새 버전 자동 확인 (GitHub, 하루 한 번)", &on)) {
+        g_cfg.updateCheck = g_edit.updateCheck = on;
+        if (!SaveIni(g_cfg)) TrayBalloon(L"EchoGuard", L"설정 파일을 저장하지 못했습니다");
+    }
+    const S us = g_upd.GetState();
+    const bool busy = us == S::Checking || us == S::Downloading || us == S::Launched;
+    ImGui::BeginDisabled(busy);
+    if (ImGui::Button("지금 확인")) { g_lastUpdCheck = GetTickCount64(); g_updDismissed.clear(); g_upd.CheckAsync(); }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("릴리스 페이지")) OpenUrl(std::string("https://github.com/") + kUpdateRepo + "/releases");
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    const std::string v = g_upd.Info().version;
+    switch (us) {
+    case S::Checking: ImGui::TextColored(kDim, "확인 중..."); break;
+    case S::UpToDate: ImGui::TextColored(kOk, "최신 버전입니다"); break;
+    case S::Available: ImGui::TextColored(kAccent, "새 버전 %s — 창 위쪽 알림에서 업데이트", v.c_str()); break;
+    case S::Downloading: ImGui::TextColored(kAccent, "내려받는 중..."); break;
+    case S::Launched: ImGui::TextColored(kAccent, "설치 중..."); break;
+    case S::Error: if (!g_upd.InstallFailed()) { ImGui::TextColored(kWarn, "확인 실패"); ImGui::SetItemTooltip("%s", g_upd.Error().c_str()); } break;
+    default: break;
+    }
+    ImGui::Spacing();
+}
+
 void DrawAbout() {
     ImGui::TextColored(kDim, "EchoGuard " ECHOGUARD_VERSION);
     ImGui::TextWrapped("스피커 소리(상대방 목소리·음악·게임)가 마이크로 새는 것을 지워서 가상 마이크(VB-CABLE)로 보냅니다.");
-    ImGui::Spacing();
+    DrawUpdateSection();
     ImGui::TextColored(kDim, "처리 순서");
     BulletWrapped("마이크 + 스피커 루프백(참조) → 칼만 필터(PBFDKF, 선형 에코)");
     BulletWrapped("→ WebRTC AEC3 (남은 에코 제거·억제) → 노이즈 제거 → CABLE Input");
@@ -1048,12 +1142,15 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         break;
     case WM_TRAY:
         switch (LOWORD(lParam)) {
-        case WM_LBUTTONUP: case NIN_SELECT: case NIN_KEYSELECT: ShowMain(); break;
+        case WM_LBUTTONUP: case NIN_SELECT: case NIN_KEYSELECT: case NIN_BALLOONUSERCLICK: ShowMain(); break;
         case WM_RBUTTONUP: case WM_CONTEXTMENU: TrayMenu(); break;
         }
         return 0;
     case WM_SHOWME: ShowMain(); return 0;
-    case WM_TIMER: if (wParam == kTimerTray) UpdateTrayTip(); return 0;
+    case WM_TIMER:
+        if (wParam == kTimerTray) { UpdateTrayTip(); NotifyUpdate(); }
+        else if (wParam == kTimerUpdate) OnUpdateTimer();
+        return 0;
     case WM_SYSCOMMAND:
         if ((wParam & 0xfff0) == SC_KEYMENU) return 0;
         break;
@@ -1090,6 +1187,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR cmdLine, int) {
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     TrayAdd();
     SetTimer(g_hwnd, kTimerTray, 1000, nullptr);
+    SetTimer(g_hwnd, kTimerUpdate, 20 * 1000, nullptr);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();

@@ -70,6 +70,7 @@ void ApplyKey(Settings& s, const std::string& k, const std::string& v) {
     else if (k == "render_pad_ms") s.renderPadMs = Int(v, 5, 300);
     else if (k == "mic_raw") s.micRaw = ParseBool(v);
     else if (k == "out_exclusive") s.outExclusive = ParseBool(v);
+    else if (k == "update_check") s.updateCheck = ParseBool(v);
     else if (k == "stereo_ref") s.stereoRef = ParseBool(v);
     else if (k == "kalman") s.kalman = ParseBool(v);
     else if (k == "kalman_noise") s.kalmanNoise = Num(v, 0.01f, 100.f);
@@ -216,6 +217,7 @@ bool SaveIni(const Settings& s) {
         {"mic_gain_db", f2s(s.micGainDb)}, {"out_gain_db", f2s(s.outGainDb)},
         {"ref_advance_ms", std::to_string(s.refAdvanceMs)},
         {"kalman_ms", std::to_string(s.kalmanMs)}, {"kalman_track", f2s(s.kalmanTrack)}, {"kalman_noise", f2s(s.kalmanNoise)},
+        {"update_check", s.updateCheck ? "1" : "0"},
     };
     std::vector<std::string> lines;
     {

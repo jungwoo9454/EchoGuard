@@ -82,13 +82,13 @@ $hard = '/guard:cf /DYNAMICBASE /NXCOMPAT /HIGHENTROPYVA /DEPENDENTLOADFLAG:0x80
 
 $core = 'src\core.cpp src\audio.cpp src\aec.cpp src\kalman.cpp src\wav.cpp'
 $coreObj = ($core -split ' ' | ForEach-Object { "`"$obj\" + [IO.Path]::GetFileNameWithoutExtension($_) + '.obj"' }) -join ' '
-$gui = "src\gui.cpp `"$imgui\imgui.cpp`" `"$imgui\imgui_draw.cpp`" `"$imgui\imgui_tables.cpp`" `"$imgui\imgui_widgets.cpp`" `"$imgui\backends\imgui_impl_win32.cpp`" `"$imgui\backends\imgui_impl_dx11.cpp`""
+$gui = "src\gui.cpp src\update.cpp `"$imgui\imgui.cpp`" `"$imgui\imgui_draw.cpp`" `"$imgui\imgui_tables.cpp`" `"$imgui\imgui_widgets.cpp`" `"$imgui\backends\imgui_impl_win32.cpp`" `"$imgui\backends\imgui_impl_dx11.cpp`""
 
 $steps = @(
     "cl $flags /Fo:`"$obj\\`" /c $core",
     "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuardCli.exe`" src\cli.cpp $coreObj /link $hard $libArgs $sysLibs",
     "rc /nologo /i `"$fontDir`" /fo `"$obj\gui.res`" src\gui.rc",
-    "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuard.exe`" $gui $coreObj `"$obj\gui.res`" /link /SUBSYSTEM:WINDOWS $hard $libArgs $sysLibs gdi32.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib"
+    "cl $flags /Fo:`"$obj\\`" /Fe:`"$out\EchoGuard.exe`" $gui $coreObj `"$obj\gui.res`" /link /SUBSYSTEM:WINDOWS $hard $libArgs $sysLibs gdi32.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib winhttp.lib bcrypt.lib"
 )
 foreach ($c in $steps) {
     cmd.exe /c "call `"$vcvars`" >nul && $c"

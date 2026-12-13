@@ -83,6 +83,8 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\EchoGuard.exe"; Description: "{cm:LaunchApp}"; Flags: nowait postinstall skipifsilent runasoriginaluser; Check: not VbInstalledNow
+; 앱 안의 자동 업데이트(/SILENT /relaunch=1 또는 tray)로 설치했을 때: 설치가 끝나면 EchoGuard 를 다시 실행
+Filename: "{app}\EchoGuard.exe"; Parameters: "{code:RelaunchArgs}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 
 [Code]
 const
@@ -133,6 +135,20 @@ end;
 function VbInstalledNow: Boolean;
 begin
   Result := VbJustInstalled;
+end;
+
+{ 자동 업데이트: /relaunch=1 → 창으로, /relaunch=tray → 트레이로 다시 실행 (VB-CABLE 을 새로 깔아 재부팅이 필요하면 안 함) }
+function RelaunchAfterUpdate: Boolean;
+var
+  R: String;
+begin
+  R := ExpandConstant('{param:relaunch|0}');
+  Result := ((R = '1') or (R = 'tray')) and not VbJustInstalled;
+end;
+
+function RelaunchArgs(Param: String): String;
+begin
+  if ExpandConstant('{param:relaunch|0}') = 'tray' then Result := '--tray' else Result := '';
 end;
 
 { 실행 중인 EchoGuard 를 정상 종료 (엔진 정지·트레이 아이콘 정리를 앱이 직접 하도록 WM_DESTROY 전송) }
